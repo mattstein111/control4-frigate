@@ -139,7 +139,7 @@ If cameras pull directly, go2rtc's RTSP server returns 404 because no source is 
    - `frigate-nvr.c4z`
    - `frigate-camera.c4z`
 
-   > Beta releases are published as GitHub **prereleases** and are visible only on the [full releases page](https://github.com/mattstein111/control4-frigate/releases). `Latest` always points at the most recent stable build.
+   > Test builds (`-beta`, `-rc`) are published as GitHub **prereleases** and are visible only on the [full releases page](https://github.com/mattstein111/control4-frigate/releases). `Latest` always points at the most recent stable build.
 
 2. In Composer Pro, go to **System Design → Driver menu → Add or Update Driver or Agent**
 3. Browse to each `.c4z` file and add it. Repeat for both files.
@@ -243,7 +243,7 @@ The camera driver is installed first; the NVR driver last (because the NVR insta
 
 ### Read-only properties surfaced after each check
 
-- **Driver Release** — the tag currently installed (e.g. `v0.8.10-beta`)
+- **Driver Release** — the tag currently installed (e.g. `v1.0.0`)
 - **Latest Available Version** — the newest tag on the selected channel
 - **Update Download URL** — GitHub release page when an update is waiting
 
