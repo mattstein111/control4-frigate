@@ -46,6 +46,11 @@ function C4:RegisterEvents(xml)
     return 0
 end
 function C4:UpdateProperty(name, value) props[name] = value end
+-- Persisted store survives a driver reload, exactly as PersistSetValue does
+-- on a controller; the restart test below relies on that (#30).
+persisted = {}
+function C4:PersistSetValue(key, value) persisted[key] = value end
+function C4:PersistGetValue(key) return persisted[key] end
 function C4:GetProxyDevices() return {[827] = "camera"} end
 function C4:GetDeviceID() return 1586 end
 function C4:XmlEscapeString(s) return s end
@@ -389,6 +394,51 @@ pcall(ExecuteCommand, "SET_FRIGATE_CONFIG", {
     object_labels = "bicycle", audio_labels = "",
 })
 check("unmapped label's generated type is registered", registeredTypes["Bicycle Detected"] == true)
+
+------------------------------------------------------------------------
+-- Registration survives a solo camera-driver restart (#30)
+------------------------------------------------------------------------
+-- A camera that restarts on its own -- hot-reload, controller reboot, or the
+-- auto-update self-install -- gets no fresh SET_FRIGATE_CONFIG, because the
+-- NVR sends one only on adoption or a manual Composer action. The labels must
+-- therefore come back from persisted state.
+--
+-- The labels below are deliberately NON-canonical where it matters: an empty
+-- label set registers the full canonical set, so a test using only `person`
+-- would pass with or without the fix. `bicycle` is in no canonical table, and
+-- `car` is canonical but NOT in this camera's list -- together they tell the
+-- restored per-camera set apart from the canonical fallback.
+persisted = {}
+registeredTypes = {}
+pcall(ExecuteCommand, "SET_FRIGATE_CONFIG", {
+    host = "192.168.1.50", camera_name = "driveway", use_sub_stream = "Yes",
+    object_labels = "bicycle,person", audio_labels = "bark",
+})
+check("config arrival persists the object labels",
+      persisted["frigate_object_labels"] == "bicycle,person", persisted["frigate_object_labels"])
+check("config arrival persists the audio labels",
+      persisted["frigate_audio_labels"] == "bark", persisted["frigate_audio_labels"])
+
+-- The restart itself: no SET_FRIGATE_CONFIG, just init again.
+registeredTypes = {}
+OnDriverLateInit()
+check("restart re-registers the non-canonical label",
+      registeredTypes["Bicycle Detected"] == true)
+check("restart re-registers the camera's canonical labels",
+      registeredTypes["Person Detected"] == true and registeredTypes["Audio: Bark"] == true)
+check("restart does not fall back to the full canonical set",
+      registeredTypes["Car Detected"] == nil)
+check("restart still registers the static types",
+      registeredTypes["Motion Detected"] == true and registeredTypes["Camera Offline"] == true)
+
+-- A camera that has never been configured must behave exactly as before.
+persisted = {}
+registeredTypes = {}
+OnDriverLateInit()
+check("restart with nothing persisted registers the canonical set",
+      registeredTypes["Person Detected"] == true and registeredTypes["Package Detected"] == true)
+check("restart with nothing persisted registers the static types",
+      registeredTypes["Motion Detected"] == true)
 
 realWrite(failures == 0 and "\nALL PASS\n" or ("\n" .. failures .. " FAILURE(S)\n"))
 os.exit(failures == 0 and 0 or 1)

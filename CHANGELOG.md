@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Three audio history entries were recorded but never displayed in the Control4 app.** `handleAudio()` built its history type by capitalising only the first character, recording `Audio: Fire alarm` while the History agent registration said `Audio: Fire Alarm`. Control4's Navigator renders history only when the recorded type matches a registration exactly, so `fire_alarm`, `glass_breaking` and `car_horn` entries were stored and invisible. Event names, history types and registrations now all derive from one canonical table and cannot disagree.
 
+- **Per-camera history registration was lost on any solo camera-driver restart (#30).** The camera driver now persists the label set the NVR sends it and restores it at init, so a hot-reload, a controller reboot or the auto-update self-install no longer narrows a camera's registration to the canonical fallback set. See "Known gap — resolved" below.
+
 ### Added
 
 - **`Package Detected` and `Package Left` events**, with `PACKAGE_DETECTED` (boolean) and `PACKAGE_LAST_SEEN` (timestamp) variables. Packages persist, so the boolean supports conditions such as "a package is present and nobody has been detected for ten minutes".
@@ -26,11 +28,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **BREAKING (unreleased): `Audio: Siren`, `Audio: Car Horn` and `Audio: Music` and their `SIREN_LAST_HEARD`, `CAR_HORN_LAST_HEARD` and `MUSIC_LAST_HEARD` variables.** `/api/labels` on a live system lists only labels Frigate has actually recorded events for, and none of these three appeared — they were invented rather than observed. If a Frigate configuration does emit one of them, the detection still reaches Control4 via the generic `Audio Detected` event with a correctly named history entry, but programming bound to the three removed events would stop firing. Event ids 22–24 are left vacant; no other event was renumbered.
 
-### Known gap — why this is unreleased
+### Known gap — resolved
 
-Per-camera history registration is lost on any solo camera-driver restart. The NVR only sends each camera its label list during adoption or a manual **Discover Cameras** / **Sync Camera Names** action; its own startup never resends to already-managed cameras. After a camera hot-reload — including the auto-update self-install flow — a previously working camera falls back to registering only the static event types, so `Person Detected`, `Package Detected` and the specific `Audio: *` history types become recorded-but-unregistered, and therefore invisible in the Control4 app.
+Per-camera history registration was lost on any solo camera-driver restart (#30). The NVR sends each camera its label list only during adoption or a manual **Discover Cameras** / **Sync Camera Names** action; its own startup never resends to already-managed cameras. After a camera hot-reload — including the auto-update self-install flow — a previously working camera fell back to the canonical fallback set, so any **non-canonical** label it had been told about (`bicycle`, `truck`, or Frigate+ labels such as `amazon` / `ups` / `fedex`) became recorded-but-unregistered, and therefore invisible in the Control4 app.
 
-Candidate fixes, in rough order of preference: have the camera driver persist its label list with `PersistSetValue` and restore it at `OnDriverLateInit`; have the NVR resend config to all managed cameras on its own init; or have the camera request its config from the NVR at init.
+The camera driver now persists the label set with `C4:PersistSetValue` when `SET_FRIGATE_CONFIG` arrives and restores it in `OnDriverLateInit` before registering, so the exact per-camera set survives a restart with no new cross-driver protocol. A camera that has never been configured is unaffected: with nothing persisted it registers the full canonical set exactly as before.
 
 ## [0.9.0-rc.1] - 2026-08-14
 
