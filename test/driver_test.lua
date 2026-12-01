@@ -201,7 +201,8 @@ check("missing event_id leaves the cache intact", le.id == "1755000000.0-nosnap"
 ------------------------------------------------------------------------
 -- Notification attachment URL selection (#25)
 ------------------------------------------------------------------------
-local EVENT_URL = "http://192.168.1.50:5000/api/events/1755012345.678901-abc123/snapshot.jpg?bbox=1&h=480"
+-- height, not h: Frigate has no `h` parameter and ignores it silently.
+local EVENT_URL = "http://192.168.1.50:5000/api/events/1755012345.678901-abc123/snapshot.jpg?bbox=1&height=480"
 local LIVE_URL  = "http://192.168.1.50:5000/api/bbq/latest.jpg"
 
 local function setEvent(id, hasSnapshot, ageSeconds)
@@ -439,6 +440,230 @@ check("restart with nothing persisted registers the canonical set",
       registeredTypes["Person Detected"] == true and registeredTypes["Package Detected"] == true)
 check("restart with nothing persisted registers the static types",
       registeredTypes["Motion Detected"] == true)
+
+------------------------------------------------------------------------
+-- Which go2rtc stream, and whether it carries audio
+------------------------------------------------------------------------
+-- A T4 panel refuses H.264 Level 5.1 outright and refuses full resolution
+-- even at 4.2, so it needs a go2rtc entry that re-encodes. That entry is not
+-- a Frigate camera and never appears in the camera list, so it is named here
+-- rather than derived from the camera's own name.
+local function rtspOf()
+    local xml = getStreamURLs({ KEY = "1" })
+    return xml:match('url="(rtsp://[^"]*)"') or ""
+end
+
+Properties["Stream Suffix"], Properties["Use Sub Stream"] = nil, "No"
+Properties["Include Audio"] = nil
+check("by default the camera's own stream is played",
+      rtspOf():match("/bbq$") ~= nil, rtspOf())
+
+Properties["Use Sub Stream"] = "Yes"
+check("Use Sub Stream picks Frigate's own sub-stream",
+      rtspOf():match("/bbq_sub$") ~= nil, rtspOf())
+
+Properties["Stream Suffix"] = "_t4"
+check("a named entry overrides the sub-stream checkbox",
+      rtspOf():match("/bbq_t4$") ~= nil, rtspOf())
+check("the H264 query string names the same entry",
+      getRTSPH264QueryString():find("bbq_t4", 1, true) ~= nil,
+      getRTSPH264QueryString())
+
+-- Include Audio = No (#22): no audio during live view. Also what a client
+-- that will not take the AAC these cameras emit needs -- the video track alone.
+Properties["Include Audio"] = "No"
+check("disabling audio asks go2rtc for the video track alone",
+      rtspOf():match("/bbq_t4%?video$") ~= nil, rtspOf())
+check("the H264 query string carries it too",
+      getRTSPH264QueryString():find("?video", 1, true) ~= nil,
+      getRTSPH264QueryString())
+
+Properties["Include Audio"] = "Yes"
+check("re-enabling audio drops the video-only selector",
+      rtspOf():find("?video", 1, true) == nil, rtspOf())
+
+-- The snapshot and MJPEG paths are the camera, never the re-encode entry:
+-- a go2rtc entry is not a Frigate camera and has no /api/<name>/latest.jpg.
+check("snapshots still come from the camera, not the stream entry",
+      getStreamURLs({ KEY = "1" }):find("api/bbq/latest.jpg", 1, true) ~= nil)
+check("an empty suffix is not appended",
+      (function()
+          Properties["Stream Suffix"] = ""
+          Properties["Use Sub Stream"] = "No"
+          return rtspOf():match("/bbq$") ~= nil
+      end)(), rtspOf())
+
+Properties["Stream Suffix"] = nil
+Properties["Use Sub Stream"] = "Yes"
+Properties["Include Audio"] = nil
+
+
+------------------------------------------------------------------------
+-- Image size is what Navigator asked for
+------------------------------------------------------------------------
+-- The camera list draws every camera at once. Serving a full-resolution
+-- frame to each thumbnail is the difference between a page that loads and
+-- one that spins, and Frigate resizes on `height` -- `h` is not one of its
+-- parameters and is ignored without complaint.
+local function snapQS(t) return getSnapshotQueryString(t) end
+
+check("a thumbnail request asks Frigate for that height",
+      snapQS({ SIZE_X = 320, SIZE_Y = 180 }):find("height=180", 1, true) ~= nil,
+      snapQS({ SIZE_X = 320, SIZE_Y = 180 }))
+check("it never uses the h parameter Frigate ignores",
+      snapQS({ SIZE_X = 320, SIZE_Y = 180 }):find("&h=", 1, true) == nil
+      and snapQS({ SIZE_X = 320, SIZE_Y = 180 }):find("?h=", 1, true) == nil,
+      snapQS({ SIZE_X = 320, SIZE_Y = 180 }))
+check("Frigate's debug overlays are suppressed",
+      snapQS({ SIZE_Y = 180 }):find("bbox=0", 1, true)
+      and snapQS({ SIZE_Y = 180 }):find("timestamp=0", 1, true))
+check("an absurdly small request is clamped up",
+      snapQS({ SIZE_Y = 10 }):find("height=120", 1, true) ~= nil,
+      snapQS({ SIZE_Y = 10 }))
+check("a request larger than the source is clamped down",
+      snapQS({ SIZE_Y = 4000 }):find("height=1080", 1, true) ~= nil,
+      snapQS({ SIZE_Y = 4000 }))
+check("no size asked for means no resize imposed",
+      snapQS({}):find("height=", 1, true) == nil, snapQS({}))
+check("the camera name is still in the path",
+      snapQS({ SIZE_Y = 180 }):find("api/bbq/latest.jpg", 1, true) ~= nil,
+      snapQS({ SIZE_Y = 180 }))
+
+-- MJPEG takes frames per second; Navigator gives the gap between frames.
+check("MJPEG converts the frame delay to fps",
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 200 }):find("fps=5", 1, true) ~= nil,
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 200 }))
+check("MJPEG asks for the height Navigator wants",
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 200 }):find("height=360", 1, true) ~= nil,
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 200 }))
+check("an unreasonable frame rate is clamped",
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 10 }):find("fps=10", 1, true) ~= nil,
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 10 }))
+check("UIRequest passes the requested size through",
+      UIRequest("GET_SNAPSHOT_QUERY_STRING", { SIZE_X = 320, SIZE_Y = 180 })
+        :find("height=180", 1, true) ~= nil,
+      UIRequest("GET_SNAPSHOT_QUERY_STRING", { SIZE_X = 320, SIZE_Y = 180 }))
+
+
+
+------------------------------------------------------------------------
+-- History category switches
+------------------------------------------------------------------------
+local function historyTypes()
+    local t = {}
+    for _, h in ipairs(history) do t[h.etype] = true end
+    return t
+end
+
+-- A known label set, so the registration checks below compare like with like.
+pcall(ExecuteCommand, "SET_FRIGATE_CONFIG", {
+    host = "192.168.1.50", camera_name = "bbq", use_sub_stream = "Yes",
+    object_labels = "bicycle,person", audio_labels = "fire_alarm,speech",
+})
+
+-- Motion is the reason these switches exist: frigate/<camera>/motion toggles
+-- constantly, so every transition used to land in the history.
+events, history = {}, {}
+ExecuteCommand("FRIGATE_MOTION", { active = true })
+ExecuteCommand("FRIGATE_MOTION", { active = false })
+check("motion is not recorded by default", #history == 0, #history)
+
+local firedMotion = {}
+for _, e in ipairs(events) do firedMotion[e] = true end
+check("suppressing motion history still fires the Composer event",
+      firedMotion["Motion Detected"] == true)
+
+Properties["Record Motion Events"] = "Yes"
+history = {}
+ExecuteCommand("FRIGATE_MOTION", { active = true })
+check("motion is recorded once switched on",
+      historyTypes()["Motion Detected"] == true, #history)
+ExecuteCommand("FRIGATE_MOTION", { active = false })
+Properties["Record Motion Events"] = nil
+
+-- The other categories keep the previous always-record behaviour.
+history = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 1, event_type = "new" })
+check("object detections record by default",
+      historyTypes()["Person Detected"] == true, #history)
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 0, event_type = "end" })
+
+Properties["Record Object Detections"] = "No"
+history = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 1, event_type = "new" })
+check("object detections can be switched off", #history == 0, #history)
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 0, event_type = "end" })
+
+-- Object types are generated per label (#28, #29), so an unmapped one must
+-- follow the objects switch rather than escape it.
+history = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "bicycle", count = 1, event_type = "new" })
+check("an unmapped object follows the objects switch", #history == 0, #history)
+Properties["Record Object Detections"] = nil
+history = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "bicycle", count = 0, event_type = "end" })
+check("and records when it is on", historyTypes()["Bicycle Left"] == true, #history)
+
+Properties["Record Zone Events"] = "No"
+history = {}
+ExecuteCommand("FRIGATE_ZONE", { zone = "driveway", object_type = "person", count = 1 })
+check("zone events can be switched off", #history == 0, #history)
+Properties["Record Zone Events"] = nil
+
+history = {}
+ExecuteCommand("FRIGATE_ZONE", { zone = "driveway", object_type = "person", count = 0 })
+check("zone events record by default",
+      historyTypes()["Zone Exited"] == true, #history)
+
+Properties["Record Audio Events"] = "No"
+history = {}
+ExecuteCommand("FRIGATE_AUDIO", { audio_type = "fire_alarm" })
+check("audio can be switched off", #history == 0, #history)
+Properties["Record Audio Events"] = nil
+history = {}
+ExecuteCommand("FRIGATE_AUDIO", { audio_type = "fire_alarm" })
+check("audio records by default", historyTypes()["Audio: Fire Alarm"] == true, #history)
+
+Properties["Record Camera Status"] = "No"
+history = {}
+ExecuteCommand("FRIGATE_HEALTH", { online = false })
+check("camera status can be switched off", #history == 0, #history)
+Properties["Record Camera Status"] = nil
+history = {}
+ExecuteCommand("FRIGATE_HEALTH", { online = true })
+check("camera status records by default", historyTypes()["Camera Online"] == true, #history)
+
+-- A switch gates what is written, never what Navigator can display: with
+-- every switch off, the registration is exactly what it was.
+registeredTypes = {}
+pcall(ExecuteCommand, "SET_FRIGATE_CONFIG", {
+    host = "192.168.1.50", camera_name = "bbq", use_sub_stream = "Yes",
+    object_labels = "bicycle,person", audio_labels = "fire_alarm,speech",
+})
+local before = {}
+for k in pairs(registeredTypes) do before[#before + 1] = k end
+table.sort(before)
+for _, sw in ipairs({ "Record Object Detections", "Record Motion Events",
+                      "Record Zone Events", "Record Audio Events", "Record Camera Status" }) do
+    Properties[sw] = "No"
+end
+registeredTypes = {}
+pcall(ExecuteCommand, "SET_FRIGATE_CONFIG", {
+    host = "192.168.1.50", camera_name = "bbq", use_sub_stream = "Yes",
+    object_labels = "bicycle,person", audio_labels = "fire_alarm,speech",
+})
+local after = {}
+for k in pairs(registeredTypes) do after[#after + 1] = k end
+table.sort(after)
+check("switches never change what is registered",
+      table.concat(before, "|") == table.concat(after, "|"),
+      #before .. " before, " .. #after .. " after")
+check("including the suppressed motion types",
+      registeredTypes["Motion Detected"] and registeredTypes["Motion Stopped"])
+for _, sw in ipairs({ "Record Object Detections", "Record Motion Events",
+                      "Record Zone Events", "Record Audio Events", "Record Camera Status" }) do
+    Properties[sw] = nil
+end
 
 realWrite(failures == 0 and "\nALL PASS\n" or ("\n" .. failures .. " FAILURE(S)\n"))
 os.exit(failures == 0 and 0 or 1)
