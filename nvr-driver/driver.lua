@@ -12,7 +12,7 @@
     frigate/events                 — full event JSON (for loitering detection)
     frigate/+/person|car|dog|cat   — object count per camera
     frigate/+/motion               — motion ON/OFF per camera
-    frigate/+/+/person|car|dog|cat — zone object counts
+    frigate/<zone>/<object> — zone object counts (same shape as cameras)
     frigate/+/audio/<type>         — audio detection events (explicit whitelist — excludes rms/dBFS telemetry)
     frigate/+/detect/state         — detection enable/disable
     frigate/+/recordings/state     — recording enable/disable
@@ -77,6 +77,18 @@ local mqttClient = nil
 
 -- Track previous object counts to detect new vs update events
 local prevCounts = {}  -- { "camera/object" = count }
+
+-- Frigate publishes zone counts on frigate/<zone>/<object>, the same shape
+-- as frigate/<camera>/<object>. The topic alone cannot tell them apart, so
+-- the zone names are read from the config and the owning camera remembered.
+-- Without this a zone looks like a camera that does not exist.
+zoneToCamera = {}
+
+-- Forward declaration: the MQTT router refreshes status when Frigate comes
+-- back, but checkStatus needs the API helpers and so is defined below it.
+-- Without this the call resolves to a global that is never set, and
+-- frigate/available = online raises instead of refreshing.
+local checkStatus
 
 -- Track camera names seen via MQTT that aren't in managed_cameras
 local unmatchedCameras = {}  -- { camera_name = true }
@@ -255,6 +267,56 @@ local function jsonBool(json, key)
     return json:match(pattern) ~= nil
 end
 
+--- The balanced {...} object that `key` maps to, or nil.
+local function jsonObjectFor(text, key)
+    local escaped = key:gsub("(%W)", "%%%1")
+    local _, e = text:find('"' .. escaped .. '"%s*:%s*')
+    if not e then return nil end
+    return text:match("^%b{}", e + 1)
+end
+
+--- Top-level keys of a JSON object, in order. Values are skipped by brace
+--- and bracket depth, so only the object's own keys are returned.
+local function jsonKeysOf(obj)
+    if not obj or #obj < 2 then return {} end
+    local body, keys = obj:sub(2, -2), {}
+    local depth, pos = 0, 1
+    while pos <= #body do
+        local ch = body:sub(pos, pos)
+        if ch == "{" or ch == "[" then
+            depth = depth + 1
+        elseif ch == "}" or ch == "]" then
+            depth = depth - 1
+        elseif ch == '"' then
+            local keyEnd = body:find('"', pos + 1)
+            if not keyEnd then break end
+            -- A quoted token is a key only at depth 0 and only when a colon
+            -- follows; otherwise it is a string value.
+            if depth == 0 and body:match("^%s*:", keyEnd + 1) then
+                keys[#keys + 1] = body:sub(pos + 1, keyEnd - 1)
+            end
+            pos = keyEnd
+        end
+        pos = pos + 1
+    end
+    return keys
+end
+
+--- Extract a JSON array of strings as a comma-separated list. Not to be
+--- confused with jsonStringArray below, which returns a Lua array.
+local function jsonStringList(json, key)
+    local body = json:match('"' .. key .. '"%s*:%s*%[([^%]]*)%]')
+    if not body then return "" end
+    local out = {}
+    for v in body:gmatch('"([^"]*)"') do out[#out + 1] = v end
+    return table.concat(out, ", ")
+end
+
+--- Extract a nested JSON object by key, or nil.
+local function jsonObject(json, key)
+    return json:match('"' .. key .. '"%s*:%s*(%b{})')
+end
+
 --- Extract the `after` object from a frigate/events payload.
 --- Event payloads carry both `before` and `after`; fields that change as the
 --- event matures (notably has_snapshot) must be read from `after`. The plain
@@ -391,12 +453,20 @@ function buildSubscriptionTopics(objectLabels, audioLabels)
         "frigate/available",
         "frigate/events",
         "frigate/+/motion",
+        -- Review segments: one per incident, with a GenAI summary attached in
+        -- a later message when review summaries are configured.
+        "frigate/reviews",
+        -- GenAI object descriptions, delivered well after the detection.
+        "frigate/tracked_object_update",
         "frigate/+/detect/state",
         "frigate/+/recordings/state",
     }
     for _, l in ipairs(objectLabels or {}) do
-        topics[#topics + 1] = "frigate/+/" .. l          -- object counts
-        topics[#topics + 1] = "frigate/+/+/" .. l        -- zone counts
+        -- Object counts. Zone counts arrive on frigate/<zone>/<object> too, so
+        -- this one subscription covers both. There is no
+        -- frigate/<camera>/<zone>/<object> topic; subscribing to it matched
+        -- nothing, which is why zone events never fired.
+        topics[#topics + 1] = "frigate/+/" .. l
     end
     for _, l in ipairs(audioLabels or {}) do
         if not AUDIO_TELEMETRY[l] then
@@ -478,6 +548,174 @@ function handleEventJSON(payload)
     end
 end
 
+--- Forward one review object to the camera it belongs to.
+--- `obj` is a review segment: the `after` of an MQTT message, or a row from
+--- /api/review, which returns the same shape.
+function forwardReview(obj, msgType, isReplay)
+    local camera = jsonString(obj, "camera")
+    if not camera then
+        log(LOG_DEBUG, "Review has no 'camera' — discarding")
+        return false
+    end
+
+    local data     = jsonObject(obj, "data") or "{}"
+    local metadata = jsonObject(data, "metadata")
+
+    sendToCamera(camera, "FRIGATE_REVIEW", {
+        id          = jsonString(obj, "id") or "",
+        review_type = msgType,
+        -- A replayed incident already happened; the child writes it to the
+        -- Timeline, which is timestamped, and not to the history, which is not.
+        replay      = isReplay and "true" or "false",
+        severity    = jsonString(obj, "severity") or "",
+        start_time  = jsonNumber(obj, "start_time") or 0,
+        end_time    = jsonNumber(obj, "end_time") or 0,
+        objects     = jsonStringList(data, "objects"),
+        sub_labels  = jsonStringList(data, "sub_labels"),
+        zones       = jsonStringList(data, "zones"),
+        -- The tracked objects this incident was built from; the first one's
+        -- snapshot is the picture for the incident.
+        detections  = jsonStringList(data, "detections"),
+        -- Present only once the GenAI summary has been generated.
+        title        = metadata and (jsonString(metadata, "title") or "") or "",
+        summary      = metadata and (jsonString(metadata, "shortSummary") or "") or "",
+        threat_level = metadata and (jsonNumber(metadata, "potential_threat_level") or 0) or 0,
+    })
+    return true
+end
+
+--- Handle a review segment from frigate/reviews.
+---
+--- Frigate publishes `new`, then `update`s, then `end` for each segment, and
+--- a further `genai` message carrying the summary when review summaries are
+--- configured. Only the terminal ones are forwarded: a review is one incident,
+--- and the camera driver decides how long to wait for the summary before
+--- settling for the object list.
+function handleReviewJSON(payload)
+    if not payload or payload == "" then return end
+
+    local msgType = jsonString(payload, "type") or ""
+    if msgType ~= "end" and msgType ~= "genai" then return end
+
+    local after = payload:match('"after"%s*:%s*(%b{})')
+    if not after then
+        log(LOG_DEBUG, "Review payload has no 'after' object — discarding")
+        return
+    end
+    forwardReview(after, msgType)
+end
+
+--- Handle a GenAI object description from frigate/tracked_object_update.
+--- Arrives long after the detection it describes, so it is forwarded as its
+--- own event rather than being folded into the original detection.
+function handleObjectDescription(payload)
+    if not payload or payload == "" then return end
+    if (jsonString(payload, "type") or "") ~= "description" then return end
+
+    local camera      = jsonString(payload, "camera")
+    local description = jsonString(payload, "description")
+    if not camera or not description or description == "" then return end
+
+    sendToCamera(camera, "FRIGATE_OBJECT_DESCRIPTION", {
+        id          = jsonString(payload, "id") or "",
+        description = description,
+    })
+end
+
+--- Send recent review items to the camera children, for the Timeline.
+---
+--- The Timeline is a record of what has already happened, and SetPastEvent
+--- stamps each entry with the review's own start time, so there is nothing
+--- odd about filling it from history. Without this, a freshly installed
+--- driver shows an empty Timeline until new activity happens, while Frigate
+--- already holds weeks of it.
+---
+--- Not done automatically at startup: that would replay the same incidents
+--- on every driver reload. The children deduplicate by review id, so running
+--- it twice in a session is harmless.
+function replayReviews(limit)
+    limit = tonumber(limit) or 50
+    if limit < 1 then limit = 1 end
+    if limit > 200 then limit = 200 end
+
+    local base = apiBaseURL()
+    if not base then
+        log(LOG_WARNING, "Cannot replay reviews — set Frigate Host first")
+        return
+    end
+
+    local url = base .. "/api/review?limit=" .. limit
+    C4:urlGet(url, apiHeaders(), false, function(ticket, data, code, headers, err)
+        if code ~= 200 or not data or data == "" then
+            log(LOG_WARNING, "Replay failed: HTTP " .. tostring(code)
+                .. " " .. tostring(err))
+            return
+        end
+
+        -- Oldest first, so the Timeline is written in the order things
+        -- happened rather than newest-first as the API returns them.
+        local rows = {}
+        for obj in data:gmatch("%b{}") do rows[#rows + 1] = obj end
+
+        local sentCount = 0
+        for i = #rows, 1, -1 do
+            -- genai, not end: these are finished, so there is no summary
+            -- still to wait for. Whatever metadata they have is final.
+            if forwardReview(rows[i], "genai", true) then
+                sentCount = sentCount + 1
+            end
+        end
+        log(LOG_INFO, "Replayed " .. sentCount .. " of " .. #rows
+            .. " review item(s) to the Timeline")
+    end)
+end
+
+--- Map each configured zone to the camera that owns it.
+--- Zones live at cameras.<camera>.zones.<zone> in Frigate's config.
+function buildZoneMap(configJson, cameraNames)
+    local camerasObj = jsonObjectFor(configJson, "cameras")
+    if not camerasObj then return end
+
+    local map, count = {}, 0
+    for _, cam in ipairs(cameraNames or {}) do
+        local camObj = jsonObjectFor(camerasObj, cam)
+        if camObj then
+            for _, zone in ipairs(jsonKeysOf(jsonObjectFor(camObj, "zones"))) do
+                -- A zone name shared by two cameras is ambiguous on the wire,
+                -- because the topic names only the zone. First camera wins and
+                -- the clash is logged rather than silently resolved.
+                if map[zone] and map[zone] ~= cam then
+                    log(LOG_WARNING, "Zone '" .. zone .. "' is on both "
+                        .. map[zone] .. " and " .. cam
+                        .. " — its events will be attributed to " .. map[zone])
+                else
+                    map[zone] = cam
+                    count = count + 1
+                end
+            end
+        end
+    end
+
+    zoneToCamera = map
+
+    -- MQTT connects before this fetch returns, and Frigate's zone counts are
+    -- retained, so zones usually arrive first and are recorded as unmatched
+    -- cameras. Nothing would ever clear them: unmatched entries are only
+    -- cleared when a name resolves to a camera device, which a zone never
+    -- does. Drop them here, now that they are known to be zones.
+    local cleared = false
+    for zone in pairs(map) do
+        if unmatchedCameras[zone] then
+            unmatchedCameras[zone] = nil
+            cleared = true
+            log(LOG_INFO, "'" .. zone .. "' is a zone, not an unmatched camera")
+        end
+    end
+    if cleared then updateUnmatchedDisplay() end
+
+    log(LOG_INFO, "Mapped " .. count .. " zone(s) to their cameras")
+end
+
 --- Main MQTT message handler. Routes messages to camera drivers.
 local function onMQTTMessage(obj, msgId, topic, payload, qos, retain)
     log(LOG_TRACE, "MQTT msg: " .. topic .. " = " .. tostring(payload))
@@ -508,7 +746,46 @@ local function onMQTTMessage(obj, msgId, topic, payload, qos, retain)
         return
     end
 
+    -- frigate/reviews — one message per incident, not per object transition
+    if segments[2] == "reviews" then
+        handleReviewJSON(payload)
+        return
+    end
+
+    -- frigate/tracked_object_update — GenAI object descriptions
+    if segments[2] == "tracked_object_update" then
+        handleObjectDescription(payload)
+        return
+    end
+
     local camName = segments[2]
+
+    -- frigate/<zone>/<object> is indistinguishable from frigate/<camera>/<object>
+    -- by shape alone, so the configured zone names decide. A name that is both
+    -- a camera and a zone is treated as the camera, which is what the rest of
+    -- the driver assumes.
+    local zoneOwner = zoneToCamera[camName]
+    if zoneOwner and not getManagedCameras()[camName] then
+        if #segments == 3 then
+            local objType = segments[3]
+            local tracked = false
+            for _, l in ipairs(RESOLVED_OBJECT_LABELS) do
+                if l == objType then tracked = true break end
+            end
+            if tracked then
+                sendToCamera(zoneOwner, "FRIGATE_ZONE", {
+                    zone = camName, object_type = objType,
+                    count = tonumber(payload) or 0,
+                })
+                log(LOG_DEBUG, "Zone " .. camName .. "/" .. objType
+                    .. " = " .. tostring(payload) .. " on " .. zoneOwner)
+            end
+        end
+        -- frigate/<zone>/<object>/active and anything else under a zone is
+        -- not acted on, but it is a zone topic, so it must not fall through
+        -- and be reported as an unmatched camera.
+        return
+    end
 
     -- frigate/<camera>/detect/state or frigate/<camera>/recordings/state
     if #segments == 4 and segments[4] == "state" then
@@ -598,6 +875,16 @@ local function onMQTTMessage(obj, msgId, topic, payload, qos, retain)
         end
         return
     end
+end
+
+-- Test seam: a zone wrongly listed as a camera is the visible symptom, so
+-- the suite asserts on the list itself.
+function unmatchedForTest() return unmatchedCameras end
+
+-- Test seam: the zone/camera ambiguity lives in the routing itself, so the
+-- suite drives whole topics through it rather than the handlers beneath.
+function onMQTTMessageForTest(topic, payload)
+    return onMQTTMessage(nil, 0, topic, payload, 0, false)
 end
 
 --- Connect (or reconnect) the MQTT client using C4:MQTT() API.
@@ -743,6 +1030,10 @@ local function fetchCameras(callback)
             end
         end
 
+        -- Zone names, so a frigate/<zone>/<object> message can be told from
+        -- a camera's and routed to the camera the zone belongs to.
+        buildZoneMap(strData, cameraNames)
+
         -- Update Frigate camera count
         C4:UpdateProperty(PROP_FRIGATE_COUNT, tostring(#cameraNames))
 
@@ -818,7 +1109,7 @@ local function autoPopulateMQTT()
     end)
 end
 
-local function checkStatus()
+function checkStatus()
     local base = apiBaseURL()
     if not base then
         setStatus("Not Configured — set Frigate Host")
@@ -1417,6 +1708,8 @@ function ExecuteCommand(sCommand, tParams)
         end
     elseif cmd == "ReconnectMQTT" then
         connectMQTT()
+    elseif cmd == "ReplayReviews" then
+        replayReviews((tParams or {}).LIMIT or (tParams or {}).limit)
     elseif cmd == "AdoptCameras" then
         adoptOrphanCameras()
     elseif cmd == "CheckUpdates" then
@@ -1474,6 +1767,11 @@ function OnDriverLateInit()
     log(LOG_INFO, "Driver initializing — release " .. DRIVER_RELEASE)
     reconcileCameras()
     adoptOrphanCameras()
+    -- Properties persist in the project database but unmatchedCameras does
+    -- not survive a reload, so the list on screen was whatever the previous
+    -- run last wrote -- including names a newer driver no longer considers
+    -- unmatched. Put the two back in step before anything else writes it.
+    updateUnmatchedDisplay()
     checkStatus()
     refreshFrigateCameraCount()
     connectMQTT()

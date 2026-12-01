@@ -27,11 +27,41 @@ local PROP_VERSION     = "Driver Version"
 local PROP_HOST        = "Frigate Host"
 local PROP_CAMERA      = "Camera Name"
 local PROP_SUB_STREAM  = "Use Sub Stream"
+local PROP_STREAM_SUFFIX = "Stream Suffix"
+local PROP_INCLUDE_AUDIO = "Include Audio"
 local PROP_STATUS      = "Camera Status"
 local PROP_LAST_EVENT  = "Last Event"
 local PROP_LAST_MOTION = "Last Motion"
 local PROP_LOG_LEVEL   = "Log Level"
 local PROP_NOTIFY_FRESHNESS = "Notification Image Freshness (seconds)"
+
+-- History category switches. Frigate toggles frigate/<camera>/motion
+-- constantly, so recording every transition buries the object detections the
+-- history is there for; that one defaults off and the rest keep the previous
+-- behaviour.
+local PROP_HIST_REVIEWS = "Record Review Incidents"
+local PROP_HIST_DESCRIBED = "Record GenAI Object Descriptions"
+local PROP_HIST_OBJECTS = "Record Object Detections"
+local PROP_HIST_MOTION  = "Record Motion Events"
+local PROP_HIST_ZONES   = "Record Zone Events"
+local PROP_HIST_AUDIO   = "Record Audio Events"
+local PROP_HIST_STATUS  = "Record Camera Status"
+
+local PROP_REVIEW_SEVERITY = "Review Severity"
+local PROP_REVIEW_WAIT     = "Review Summary Wait (seconds)"
+local PROP_HIST_IMAGES     = "Attach Detection Images"
+
+local PROP_TIMELINE         = "Timeline Reporting"
+local PROP_TIMELINE_OBJECTS = "Timeline Object Detections"
+local PROP_TIMELINE_STATUS  = "Timeline Status"
+
+-- The Timeline agent is a separate destination from the history: Navigator
+-- renders it as its own scrubbing view. It is absent on systems whose dealer
+-- never added it, so reporting is a no-op there rather than an error.
+local TIMELINE_AGENT_FILE  = "agent-timeline.c4z"
+-- Must match this driver's own package name, or the agent cannot associate
+-- the events it is sent with the driver that sent them.
+local TIMELINE_SOURCE_FILE = "frigate-camera.c4z"
 
 -- Log levels
 local LOG_FATAL   = 0
@@ -135,13 +165,38 @@ function __lastEvent() return lastEvent end
 -- Helpers
 ------------------------------------------------------------------------
 
+--- The go2rtc stream this camera plays from.
+---
+--- Use Sub Stream picks Frigate's own <camera>_sub. Stream Suffix names any
+--- other go2rtc entry instead, which is what a client that cannot decode the
+--- camera's own stream needs: a Control4 T4 panel refuses H.264 Level 5.1
+--- outright, and refuses full resolution even at 4.2, so it needs an entry
+--- that re-encodes to 1080p Main@4.0. That entry is not a Frigate camera and
+--- so never appears in the camera list -- it has to be named, not derived.
+--- An explicit suffix wins, because it was typed and the checkbox was not.
 local function streamName()
     local cam = Properties[PROP_CAMERA] or ""
     if cam == "" then return nil end
+    local suffix = Properties[PROP_STREAM_SUFFIX] or ""
+    if suffix ~= "" then return cam .. suffix end
     if Properties[PROP_SUB_STREAM] == "Yes" then
         return cam .. "_sub"
     end
     return cam
+end
+
+--- go2rtc serves H.264 on trackID=0 and the camera's audio on trackID=1.
+--- "?video" returns the video track alone, so a client that will not play the
+--- camera's audio codec -- Control4 takes G.711 but not the AAC these cameras
+--- emit -- gets a stream it can render rather than silence or a stall. No SDP
+--- rewriting needed; go2rtc does the selecting (#22).
+local function rtspPath()
+    local src = streamName()
+    if not src then return nil end
+    if (Properties[PROP_INCLUDE_AUDIO] or "Yes") == "No" then
+        return src .. "?video"
+    end
+    return src
 end
 
 local function cameraName()
@@ -250,18 +305,633 @@ end
 --- under a different category is why history was invisible in the Control4 app
 --- despite appearing in the History agent (issue #24).
 local HISTORY_CATEGORY    = "Cameras"
-local HISTORY_SUBCATEGORY = "Frigate"
+-- Control4's own camera-history subcategory, not a name of our own. Navigator
+-- renders this one with the attached image; a custom subcategory stores the
+-- record and lists it, but without the picture, which is the point of
+-- recording through the agent at all.
+local HISTORY_SUBCATEGORY = "IP Camera"
 
---- Persisted copy of the label set the NVR last sent us (#30).
---- The NVR sends SET_FRIGATE_CONFIG only on adoption or a manual Composer
---- action, so a solo camera-driver restart -- a hot-reload, a controller
---- reboot, or this project's own auto-update self-install -- would otherwise
---- come back with no labels at all and fall back to the canonical set, losing
---- every non-canonical label (bicycle, truck, Frigate+ amazon/ups/fedex) until
---- someone intervened in Composer. Persisting here keeps the exact per-camera
---- set across a restart without any new cross-driver protocol.
-local PERSIST_OBJECT_LABELS = "frigate_object_labels"
-local PERSIST_AUDIO_LABELS  = "frigate_audio_labels"
+-- Every event type that can reach the history, with the category that gates
+-- it. RegisterEvents is generated from this list, so a type cannot be
+-- recorded without also being registered -- previously the two were parallel
+-- lists kept in step by hand.
+-- Control4's standard camera event vocabulary. Navigator knows these names
+-- and renders them with the picture; names of our own invention list as plain
+-- rows. Frigate's labels are mapped onto this set rather than passed through.
+local HISTORY_EVENTS = {
+    -- Object detection
+    { "Person",        "objects" },
+    { "Vehicle",       "objects" },
+    { "Animal",        "objects" },
+    { "Package",       "objects" },
+    { "Face",          "objects" },
+    { "License Plate", "objects" },
+    -- Motion and zones
+    { "Motion",        "motion" },
+    -- Audio detection
+    { "Smoke Alarm",   "audio" },
+    { "CO Alarm",      "audio" },
+    { "Siren",         "audio" },
+    { "Baby Cry",      "audio" },
+    { "Speaking",      "audio" },
+    { "Burglar Alarm", "audio" },
+    { "Car Horn",      "audio" },
+    { "Dog Bark",      "audio" },
+    { "Glass Break",   "audio" },
+    { "Porch Ring",    "audio" },
+}
+
+-- Frigate's object labels onto Control4's vocabulary. Anything unmapped is a
+-- Person-shaped nothing, so it falls to Motion rather than being invented.
+local OBJECT_TO_HISTORY_TYPE = {
+    person = "Person", car = "Vehicle", truck = "Vehicle", bus = "Vehicle",
+    motorcycle = "Vehicle", bicycle = "Vehicle", dog = "Animal",
+    cat = "Animal", bird = "Animal", horse = "Animal", package = "Package",
+    face = "Face", license_plate = "License Plate",
+}
+
+--- Frigate's object label as one of Control4's camera event types.
+local function objectHistoryType(objType)
+    if not objType or objType == "" then return "Motion" end
+    return OBJECT_TO_HISTORY_TYPE[objType:lower()] or "Motion"
+end
+
+-- Frigate's audio labels onto the same.
+local AUDIO_TO_HISTORY_TYPE = {
+    speech = "Speaking", bark = "Dog Bark", scream = "Burglar Alarm",
+    yell = "Burglar Alarm", fire_alarm = "Smoke Alarm",
+    glass_breaking = "Glass Break", siren = "Siren", car_horn = "Car Horn",
+    music = "Speaking", glass = "Glass Break", shatter = "Glass Break",
+    car_alarm = "Burglar Alarm",
+}
+
+local HISTORY_CATEGORY_OF = {}
+for _, e in ipairs(HISTORY_EVENTS) do HISTORY_CATEGORY_OF[e[1]] = e[2] end
+
+local HISTORY_CATEGORY_PROP = {
+    reviews      = PROP_HIST_REVIEWS,
+    descriptions = PROP_HIST_DESCRIBED,
+    objects = PROP_HIST_OBJECTS,
+    motion  = PROP_HIST_MOTION,
+    zones   = PROP_HIST_ZONES,
+    audio   = PROP_HIST_AUDIO,
+    status  = PROP_HIST_STATUS,
+}
+
+-- Default for a property Composer has not written yet. A review item is one
+-- per incident and carries a picture, so it is on. Motion is off, because
+-- frigate/<camera>/motion toggles constantly. The object-count and zone
+-- topics fire on every transition too, so one walk up a drive becomes eight
+-- rows that bury the review entry; those default off and reach the Timeline
+-- instead. Audio detections and camera status are discrete and rare, so they
+-- stay on.
+-- A GenAI description is one per tracked object, not one per count
+-- transition, so it has its own switch rather than the object-detection one.
+-- It is still off: a review is built from several tracked objects, so one
+-- delivery with descriptions on became four rows -- the review plus one per
+-- car and person -- where Frigate shows one. The review's summary already
+-- describes the incident.
+local HISTORY_CATEGORY_DEFAULT = {
+    reviews = true, descriptions = false, objects = false, motion = false,
+    zones = false, audio = true, status = true,
+}
+
+--- Whether this event type should be written to the history.
+--- An unknown type records, so adding one cannot silently lose it.
+--- `category` overrides the one the event type belongs to. A review incident
+--- is listed under an object type, because Navigator heads an entry with its
+--- type and a type must be registered -- but it is a review, and must follow
+--- the review switch rather than the object-detection one.
+local function historyEnabled(eventType, category)
+    category = category or HISTORY_CATEGORY_OF[eventType]
+    if not category then return true end
+    local value = Properties[HISTORY_CATEGORY_PROP[category]]
+    if value == nil or value == "" then
+        return HISTORY_CATEGORY_DEFAULT[category]
+    end
+    return value == "Yes"
+end
+
+------------------------------------------------------------------------
+-- Timeline Agent
+------------------------------------------------------------------------
+
+local timelineId          = nil
+local timelineResolveAfter = 0
+local timelineFileOk      = nil
+
+local function setTimelineStatus(text)
+    pcall(C4.UpdateProperty, C4, PROP_TIMELINE_STATUS, tostring(text or ""))
+end
+
+--- Confirm the agent will see our events as coming from this driver.
+--- A mismatch is not fatal, but the events will not be attributed, so it is
+--- worth saying out loud rather than leaving as a silent oddity.
+local function verifyTimelineSourceFile()
+    local me = C4:GetDeviceID()
+    local found = false
+    pcall(function()
+        for id in pairs(C4:GetDevicesByC4iName(TIMELINE_SOURCE_FILE) or {}) do
+            if tonumber(id) == tonumber(me) then found = true end
+        end
+    end)
+    timelineFileOk = found
+    if not found then
+        log(LOG_WARNING, "Timeline: source fileName '" .. TIMELINE_SOURCE_FILE
+            .. "' does not match this driver's package — events may not be "
+            .. "associated with it")
+    end
+    return found
+end
+
+--- Locate the Timeline agent, retrying at most once a minute while absent.
+local function resolveTimeline(force)
+    if not force and not timelineId and os.time() < timelineResolveAfter then
+        return nil
+    end
+    local id
+    pcall(function() id = next(C4:GetDevicesByC4iName(TIMELINE_AGENT_FILE)) end)
+    timelineId = id
+    timelineResolveAfter = id and 0 or (os.time() + 60)
+    if id then
+        log(LOG_INFO, "Timeline: agent at device " .. tostring(id))
+        verifyTimelineSourceFile()
+    else
+        log(LOG_DEBUG, "Timeline: agent not present — skipping")
+    end
+    return id
+end
+
+local function tlEscape(v)
+    v = tostring(v or ""):gsub("\\", "\\\\"):gsub('"', '\\"')
+    return (v:gsub("[\r\n\t]", { ["\r"] = "\\r", ["\n"] = "\\n", ["\t"] = "\\t" }))
+end
+
+-- Unseeded, every camera runs from identical state and emits the same
+-- sequence of "unique" ids. The device id is what makes each stream distinct.
+local tlSeeded = false
+local function tlSeedRandom()
+    if tlSeeded then return end
+    tlSeeded = true
+    local entropy = os.time() * 1000
+    pcall(function() entropy = entropy + (tonumber(C4:GetDeviceID()) or 0) * 7919 end)
+    entropy = entropy + math.floor((os.clock() * 1000000) % 100000)
+    math.randomseed(entropy % 2147483647)
+    for _ = 1, 8 do math.random() end
+end
+
+local function tlUuid()
+    tlSeedRandom()
+    local t = {}
+    for i = 1, 8 do t[i] = ("%04x"):format(math.random(0, 0xffff)) end
+    return ("%s%s-%s-4%s-%s-%s%s%s"):format(t[1], t[2], t[3], t[4]:sub(2),
+        t[5], t[6], t[7], t[8])
+end
+
+--- Report one event to the Timeline agent.
+--- Gated by the same category switches as the history, so motion does not
+--- flood the Timeline either, plus its own master switch.
+local function reportTimeline(eventType, ts)
+    if (Properties[PROP_TIMELINE] or "Yes") ~= "Yes" then return end
+    if not timelineId then resolveTimeline() end
+    if not timelineId then return end
+
+    local disp = cameraName()
+    if not disp or disp == "" then
+        pcall(function() disp = C4:GetDeviceDisplayName(C4:GetDeviceID()) end)
+    end
+
+    local eventId = tlUuid()
+    local json = table.concat({
+        '{"source":{',
+            '"deviceId":', tostring(C4:GetDeviceID()), ',',
+            '"displayName":"', tlEscape(disp or "Camera"), '",',
+            '"fileName":"', tlEscape(TIMELINE_SOURCE_FILE), '"',
+        '},"event":{',
+            '"id":"', eventId, '",',
+            '"displayName":"', tlEscape(eventType), '",',
+            '"timestamp":', tostring(math.floor(ts or os.time())),
+        '}}',
+    })
+
+    local b64
+    if not pcall(function() b64 = C4:Base64Encode(json) end) or not b64 then
+        log(LOG_WARNING, "Timeline: Base64Encode failed")
+        return
+    end
+
+    local reply
+    pcall(function()
+        reply = C4:SendToDevice(timelineId, "SetPastEvent", { payload = b64 })
+    end)
+
+    if tostring(reply) == "<success>true</success>" then
+        log(LOG_DEBUG, "Timeline: reported " .. eventType)
+        setTimelineStatus("Reported " .. eventType .. " (agent "
+            .. tostring(timelineId) .. ")")
+    else
+        log(LOG_WARNING, "Timeline: agent rejected the event — " .. tostring(reply))
+        setTimelineStatus("Agent " .. tostring(timelineId)
+            .. " rejected the last event")
+    end
+end
+
+--- Report an object detection to the Timeline.
+--- The Timeline tolerates the per-object granularity that would clutter the
+--- history, so it is gated separately rather than following the history
+--- switches. Only arrivals: a "left" entry on a timeline says nothing.
+local function reportTimelineDetection(friendly)
+    if (Properties[PROP_TIMELINE_OBJECTS] or "Yes") ~= "Yes" then return end
+    reportTimeline(friendly .. " detected")
+end
+
+--- Describe the Timeline setup in Composer without waiting for a detection.
+local function refreshTimelineStatus()
+    if (Properties[PROP_TIMELINE] or "Yes") ~= "Yes" then
+        setTimelineStatus("Disabled")
+        return
+    end
+    if not timelineId then resolveTimeline() end
+    if not timelineId then
+        setTimelineStatus("Enabled — but no Timeline agent is installed")
+    elseif timelineFileOk == false then
+        setTimelineStatus("Enabled — agent " .. tostring(timelineId)
+            .. ", but this driver's fileName does not match")
+    else
+        setTimelineStatus("Enabled — agent " .. tostring(timelineId)
+            .. ", waiting for a detection")
+    end
+end
+
+------------------------------------------------------------------------
+-- History agent (detection images)
+------------------------------------------------------------------------
+--
+-- C4:RecordHistory writes a text row and offers no way to attach a picture.
+-- The History agent does: RECORD_HISTORICAL_EVENT returns a record uuid, and
+-- SET_METADATA_ON_RECORD attaches `media_filename` to it. That value is a
+-- path on the controller's own filesystem, not a URL, so the image has to be
+-- fetched to disk first -- which is the whole reason this pipeline exists
+-- rather than simply handing Frigate's snapshot URL to Control4.
+
+--- Frigate's REST API base, or "" when the host is not configured yet.
+local function frigateBase()
+    local host = Properties[PROP_HOST] or ""
+    if host == "" then return "" end
+    return "http://" .. host .. ":" .. PORT_HTTP
+end
+
+--- The camera proxy device the history is recorded against. Navigator matches
+--- a stored record to a registration by this id, so both must use the same
+--- one, and it has to be the bound camera proxy rather than whatever
+--- GetProxyDevices happens to return first -- Director rejects a registration
+--- against the driver's own device id.
+local function proxyDeviceIdForHistory()
+    local id
+    pcall(function()
+        local bound = C4:GetBoundConsumerDevices(C4:GetDeviceID(), PROXY_ID)
+        if type(bound) == "table" then id = next(bound) end
+    end)
+    if id then return id end
+    -- Older firmware, or a driver whose binding reports nothing: fall back to
+    -- the proxy list rather than giving up on history entirely.
+    local proxyDevices = C4:GetProxyDevices()
+    if type(proxyDevices) == "table" then
+        for pid in pairs(proxyDevices) do return pid end
+    elseif type(proxyDevices) == "number" then
+        return proxyDevices
+    end
+    return nil
+end
+
+local HISTORY_AGENT_NAMES = {
+    "history.c4i", "history.c4z",
+    "agent_history.c4i", "agent_history.c4z",
+    "control4_agent_history.c4i", "control4_agent_history.c4z",
+    "agent-history.c4z",
+}
+
+local historyAgentId    = nil
+local historyAgentAfter = 0
+
+local function resolveHistoryAgent(force)
+    if not force and not historyAgentId and os.time() < historyAgentAfter then
+        return nil
+    end
+    for _, fn in ipairs(HISTORY_AGENT_NAMES) do
+        local id
+        pcall(function() id = next(C4:GetDevicesByC4iName(fn)) end)
+        if id then
+            historyAgentId, historyAgentAfter = id, 0
+            log(LOG_INFO, "History agent: found '" .. fn .. "' at device " .. tostring(id))
+            return id
+        end
+    end
+    for _, nm in ipairs({ "History", "History Agent" }) do
+        local id
+        pcall(function()
+            for devId, devName in pairs(C4:GetDevicesByName(nm) or {}) do
+                if tostring(devName) == nm then id = devId end
+            end
+        end)
+        if id then
+            historyAgentId, historyAgentAfter = id, 0
+            log(LOG_INFO, "History agent: found by name '" .. nm .. "' at device " .. tostring(id))
+            return id
+        end
+    end
+    historyAgentAfter = os.time() + 60
+    log(LOG_DEBUG, "History agent: not found — entries will be text only")
+    return nil
+end
+
+-- Images are written to a small ring of files rather than accumulating: a
+-- busy camera would otherwise fill the controller's disk over months.
+local IMAGE_SLOTS   = 20
+local IMAGE_MAX     = 2 * 1024 * 1024
+local imageSlot     = 0
+local imageInFlight = 0
+local IMAGE_IN_FLIGHT_MAX = 4
+
+--- Fetch a JPEG to a local file and hand its path to `cb`, or nil.
+local function fetchImage(url, cb)
+    if imageInFlight >= IMAGE_IN_FLIGHT_MAX then
+        log(LOG_DEBUG, "Image fetch skipped — " .. imageInFlight .. " already in flight")
+        cb(nil)
+        return
+    end
+
+    imageSlot = (imageSlot % IMAGE_SLOTS) + 1
+    local name = ("detection_%02d.jpg"):format(imageSlot)
+    local dir
+    pcall(function() dir = C4:GetDriverFileDirectory() end)
+    local path = (dir and dir ~= "") and (dir .. "/" .. name) or name
+
+    imageInFlight = imageInFlight + 1
+    local done = false
+    local function finish(result)
+        if done then return end
+        done = true
+        imageInFlight = math.max(0, imageInFlight - 1)
+        cb(result)
+    end
+
+    local ok = pcall(function()
+        C4:urlGet(url, { ["Accept"] = "image/jpeg" }, false,
+            function(ticket, data, code, headers, err)
+                if code ~= 200 or not data or #data < 200 then
+                    log(LOG_DEBUG, "Image fetch failed: code=" .. tostring(code)
+                        .. " err=" .. tostring(err))
+                    finish(nil); return
+                end
+                if #data > IMAGE_MAX then
+                    log(LOG_DEBUG, "Image is " .. #data .. " bytes, over the cap — ignoring")
+                    finish(nil); return
+                end
+                -- A Frigate error page returns 200 with HTML; only a real JPEG
+                -- is worth attaching, and the magic bytes are the cheap check.
+                if data:byte(1) ~= 0xff or data:byte(2) ~= 0xd8 then
+                    log(LOG_DEBUG, "Response is not a JPEG — ignoring")
+                    finish(nil); return
+                end
+                local f = io.open(path, "wb")
+                if not f then
+                    log(LOG_WARNING, "Cannot write " .. path)
+                    finish(nil); return
+                end
+                f:write(data); f:close()
+                log(LOG_DEBUG, "Wrote " .. path .. " (" .. #data .. " bytes)")
+                finish(path)
+            end)
+    end)
+    if not ok then finish(nil) end
+end
+
+--- Record through the History agent so an image can be attached.
+--- Returns the record uuid, or nil when the agent is unavailable.
+local function recordViaAgent(severity, eventType, description)
+    if not historyAgentId then resolveHistoryAgent() end
+    if not historyAgentId then return nil end
+
+    local reply
+    local ok = pcall(function()
+        reply = C4:SendUIRequest(historyAgentId, "RECORD_HISTORICAL_EVENT", {
+            DEVICE_ID   = proxyDeviceIdForHistory(),
+            SEVERITY    = severity,
+            CATEGORY    = HISTORY_CATEGORY,
+            SUBCATEGORY = HISTORY_SUBCATEGORY,
+            TYPE        = eventType,
+            DESCRIPTION = description,
+        })
+    end)
+    if not ok or not reply then
+        log(LOG_DEBUG, "History agent: RECORD_HISTORICAL_EVENT failed")
+        return nil
+    end
+
+    local uuid
+    pcall(function()
+        local parsed = C4:ParseXml(reply)
+        if parsed and parsed.Name == "uuid" then uuid = parsed.Value end
+    end)
+    if not uuid then uuid = tostring(reply):match("<uuid>([^<]+)</uuid>") end
+    return uuid
+end
+
+--- Attach a already-downloaded image to a record the agent returned.
+local function attachImage(uuid, path)
+    if not uuid or not path or path == "" or not historyAgentId then return end
+    pcall(function()
+        C4:SendToDevice(historyAgentId, "SET_METADATA_ON_RECORD", {
+            RECORD_UUID    = uuid,
+            METADATA_NAME  = "media_filename",
+            METADATA_VALUE = path,
+        })
+    end)
+    log(LOG_DEBUG, "Attached " .. path .. " to record " .. uuid)
+end
+
+-- Forward declaration: a review incident is recorded in the history, but
+-- recordHistory needs the agent helpers above, so it is defined after this.
+local recordHistory
+
+------------------------------------------------------------------------
+-- Review segments
+------------------------------------------------------------------------
+--
+-- A review segment is one incident. Object-count topics fire several times
+-- per incident, so they make a poor history: a single "Person taking out
+-- trash" beats eight rows of "Person Detected". Frigate ends a segment
+-- before its GenAI summary exists, so an ended segment is held briefly to
+-- see whether a title arrives before its history entry is written. The
+-- Timeline entry is stamped with the segment's own start time, so the wait
+-- does not move it.
+
+-- Reported ids are remembered only to suppress the duplicate that arrives
+-- when a held review's timer fires after its summary already did. A driver
+-- runs for months, so the set is bounded rather than left to grow.
+local REVIEW_SEEN_MAX = 200
+local reviewSeen      = {}   -- review id -> sequence number
+local reviewSeenCount = 0
+local reviewSeenSeq   = 0
+local reviewPending   = {}   -- review id -> { timer, params }
+
+local function rememberReview(id)
+    if reviewSeen[id] then return end
+    reviewSeenSeq   = reviewSeenSeq + 1
+    reviewSeen[id]  = reviewSeenSeq
+    reviewSeenCount = reviewSeenCount + 1
+    if reviewSeenCount <= REVIEW_SEEN_MAX then return end
+    -- Drop the oldest half, so trimming is occasional rather than per-event.
+    local cutoff = reviewSeenSeq - (REVIEW_SEEN_MAX / 2)
+    for k, seq in pairs(reviewSeen) do
+        if seq <= cutoff then
+            reviewSeen[k] = nil
+            reviewSeenCount = reviewSeenCount - 1
+        end
+    end
+end
+
+local function reviewWaitSeconds()
+    local raw = Properties[PROP_REVIEW_WAIT]
+    if raw == nil or raw == "" then return 45 end
+    if raw == "Off" then return 0 end
+    return tonumber(raw) or 45
+end
+
+-- Test seam: the harness asserts the set stays bounded over a long run.
+function reviewSeenForTest() return reviewSeen end
+
+--- What to call this incident: the Timeline entry's title, and the history
+--- entry's text when it has no summary of its own.
+--- The GenAI title when there is one. A summary is not always generated --
+--- the provider can fail or decline -- so the fallback is read as often as
+--- the title and gets the same tidying the rest of the driver applies.
+local function reviewLabel(p)
+    local title = p.title
+    if title and title ~= "" then return title end
+
+    local objects = p.objects
+    if objects and objects ~= "" then
+        local friendly = {}
+        for word in objects:gmatch("[^,%s][^,]*") do
+            friendly[#friendly + 1] = friendlyObject((word:gsub("%s+$", "")))
+        end
+        local list = table.concat(friendly, ", ")
+        local subs = p.sub_labels
+        if subs and subs ~= "" then return subs .. " (" .. list .. ")" end
+        return list
+    end
+    return "Activity"
+end
+
+--- Navigator lists a history entry by its event TYPE, and a type has to be
+--- one of the registered set, so a GenAI title cannot be the heading -- it is
+--- free text. Naming the objects gives a list that reads like the detections
+--- it describes rather than a column of identical "Review Alert" rows, and
+--- the title goes in the description.
+---
+--- A review lists its labels in no useful order -- a delivery arrives as
+--- `amazon, car, person` -- and `amazon` is an attribute Frigate attaches to a
+--- car or a person, not an object. Heading by the first label filed that
+--- delivery as Motion. The type is the most telling label present instead: a
+--- person first, since that is what the history is for. A carrier logo with
+--- nothing else beside it still means a delivery.
+local REVIEW_TYPE_RANK = {
+    "Person", "Package", "Vehicle", "Animal", "Face", "License Plate",
+}
+local CARRIER_LABELS = {
+    amazon = true, ups = true, fedex = true, usps = true, dhl = true,
+    dpd = true, gls = true, an_post = true, purolator = true, postnl = true,
+    nzpost = true, postnord = true,
+}
+local function reviewHistoryType(p)
+    local present, carrier = {}, false
+    for word in (p.objects or ""):gmatch("[^,%s]+") do
+        local label = word:lower()
+        local t = OBJECT_TO_HISTORY_TYPE[label]
+        if t then present[t] = true end
+        if CARRIER_LABELS[label] then carrier = true end
+    end
+    for _, t in ipairs(REVIEW_TYPE_RANK) do
+        if present[t] then return t end
+    end
+    if carrier then return "Package" end
+    return "Motion"
+end
+
+local function emitReview(id, p)
+    if reviewSeen[id] then return end
+    rememberReview(id)
+    reviewPending[id] = nil
+
+    local label = reviewLabel(p)
+    reportTimeline(label, tonumber(p.start_time))
+
+    -- A replayed review already happened, sometimes days ago. The Timeline
+    -- takes a timestamp and places it correctly; RECORD_HISTORICAL_EVENT has
+    -- no timestamp we know of, so a history entry for it would be stamped
+    -- now. Twenty-seven incidents all dated this minute is worse than none,
+    -- so a replay fills the Timeline only.
+    if p.replay == "true" then
+        log(LOG_DEBUG, "Review " .. id .. " replayed to the Timeline only")
+        return
+    end
+
+    -- Live incidents are worth a history entry too, and unlike the Timeline
+    -- the history can carry the picture. The review names the tracked objects
+    -- it was built from, so the first one's snapshot is the image for the
+    -- whole incident.
+    local description = p.summary
+    if not description or description == "" then description = label end
+    recordHistory(description,
+                  (tonumber(p.threat_level) or 0) >= 2 and "Warning" or "Info",
+                  reviewHistoryType(p), (p.detections or ""):match("^[^,]+"),
+                  "reviews")
+end
+
+--- Handle a review segment forwarded by the NVR.
+--- tParams: { id, review_type, severity, start_time, end_time,
+---            objects, sub_labels, zones, title, summary, threat_level }
+local function handleReview(tParams)
+    local id = tParams.id or ""
+    if id == "" then return end
+
+    local wanted = Properties[PROP_REVIEW_SEVERITY] or "Alerts only"
+    local severity = tParams.severity or ""
+    if wanted == "Alerts only" and severity ~= "alert" then
+        log(LOG_DEBUG, "Review " .. id .. " is a " .. severity .. " — skipping")
+        return
+    end
+
+    -- The summary landed: report now with the title, cancelling any wait.
+    if (tParams.review_type or "") == "genai" then
+        local pending = reviewPending[id]
+        if pending and pending.timer then pcall(C4.KillTimer, C4, pending.timer) end
+        emitReview(id, tParams)
+        return
+    end
+
+    if reviewSeen[id] or reviewPending[id] then return end
+
+    local wait = reviewWaitSeconds()
+    if wait <= 0 then
+        emitReview(id, tParams)
+        return
+    end
+
+    -- Hold for a summary. If none arrives, the object list is a fair label.
+    local entry = { params = tParams }
+    reviewPending[id] = entry
+    entry.timer = C4:SetTimer(wait * 1000, function()
+        local held = reviewPending[id]
+        if held then
+            log(LOG_DEBUG, "Review " .. id .. ": no summary after "
+                .. wait .. "s — reporting the object list")
+            emitReview(id, held.params)
+        end
+    end)
+end
 
 --- Record an event in the history database.
 ---
@@ -282,12 +952,39 @@ local PERSIST_AUDIO_LABELS  = "frigate_audio_labels"
 --- documented but was observed to stop records being stored on OS 3.4.3
 --- (v0.8.14-beta regression), so it is attempted only as an enhancement and
 --- immediately falls back to the plain form if it does not return a UUID.
-local function recordHistory(message, severity, eventType)
+--- `eventId` is a Frigate event id; when one is given and images are on, the
+--- entry is recorded through the History agent so its snapshot can be
+--- attached. Everything else goes the plain C4:RecordHistory route.
+function recordHistory(message, severity, eventType, eventId, category)
     severity = severity or "Info"
     if severity ~= "Info" and severity ~= "Warning" and severity ~= "Critical" then
         severity = "Info"
     end
     eventType = eventType or "Camera Event"
+
+    if not historyEnabled(eventType, category) then
+        log(LOG_DEBUG, "History suppressed by settings: " .. eventType)
+        return
+    end
+
+    -- An entry with a picture is worth far more than one without, but only the
+    -- agent route can carry one. Fall through to the API when the agent is
+    -- missing or declines, so a missing agent costs the image, not the entry.
+    if eventId and eventId ~= "" and (Properties[PROP_HIST_IMAGES] or "Yes") == "Yes" then
+        local uuid = recordViaAgent(severity, eventType, tostring(message))
+        if uuid then
+            local base = frigateBase()
+            if base ~= "" then
+                fetchImage(base .. "/api/events/" .. eventId
+                           .. "/snapshot.jpg?bbox=1&height=480",
+                    function(path) attachImage(uuid, path) end)
+            end
+            log(LOG_DEBUG, "History recorded via agent: " .. eventType .. " (" .. uuid .. ")")
+            return
+        end
+        log(LOG_DEBUG, "History agent unavailable — recording " .. eventType
+            .. " through the API, without an image")
+    end
 
     local function record(...)
         local ok, uuid = pcall(C4.RecordHistory, C4, ...)
@@ -318,6 +1015,15 @@ local function recordHistory(message, severity, eventType)
         .. "' — plain form: " .. (err or "nil UUID")
         .. "; with metadata: " .. (err2 or "nil UUID")
         .. ". Check the History agent is installed and running.")
+end
+
+--- Handle a GenAI description of a tracked object, forwarded by the NVR.
+--- It arrives long after the detection, so it is its own history entry
+--- rather than an amendment to one already written.
+local function handleObjectDescription(tParams)
+    local description = tParams.description or ""
+    if description == "" then return end
+    recordHistory(description, "Info", "Person", tParams.id, "descriptions")
 end
 
 ------------------------------------------------------------------------
@@ -382,6 +1088,9 @@ local function handleDetection(tParams)
     local cam = cameraName() or "camera"
     local friendly = friendlyObject(objType)
     local ts = timestamp()
+    -- Object detections are gated by the objects switch whatever type they
+    -- map onto: an unmapped label is recorded as Motion, and must not vanish
+    -- because the motion switch is off.
 
     if objType == "person" then
         setVar(VAR.PERSON_COUNT, count)
@@ -390,11 +1099,11 @@ local function handleDetection(tParams)
         if count > 0 and eventType == "new" then
             fireEvent("Person Detected")
             fireEvent("Object Detected")
-            recordHistory(friendly .. " detected", "Info", friendly .. " Detected")
+            recordHistory(friendly .. " detected", "Info", objectHistoryType(objType), nil, "objects")
         elseif count == 0 then
             fireEvent("Person Left")
             fireEvent("Object Left")
-            recordHistory(friendly .. " left", "Info", friendly .. " Left")
+            recordHistory(friendly .. " left", "Info", objectHistoryType(objType), nil, "objects")
         end
     elseif objType == "car" then
         setVar(VAR.CAR_COUNT, count)
@@ -403,11 +1112,11 @@ local function handleDetection(tParams)
         if count > 0 and eventType == "new" then
             fireEvent("Car Detected")
             fireEvent("Object Detected")
-            recordHistory(friendly .. " detected", "Info", friendly .. " Detected")
+            recordHistory(friendly .. " detected", "Info", objectHistoryType(objType), nil, "objects")
         elseif count == 0 then
             fireEvent("Car Left")
             fireEvent("Object Left")
-            recordHistory(friendly .. " left", "Info", friendly .. " Left")
+            recordHistory(friendly .. " left", "Info", objectHistoryType(objType), nil, "objects")
         end
     elseif objType == "dog" then
         setVar(VAR.DOG_DETECTED, count > 0 and "true" or "false")
@@ -415,10 +1124,10 @@ local function handleDetection(tParams)
         if count > 0 and eventType == "new" then
             fireEvent("Dog Detected")
             fireEvent("Object Detected")
-            recordHistory(friendly .. " detected", "Info", friendly .. " Detected")
+            recordHistory(friendly .. " detected", "Info", objectHistoryType(objType), nil, "objects")
         elseif count == 0 then
             fireEvent("Object Left")
-            recordHistory(friendly .. " left", "Info", friendly .. " Left")
+            recordHistory(friendly .. " left", "Info", objectHistoryType(objType), nil, "objects")
         end
     elseif objType == "cat" then
         setVar(VAR.CAT_DETECTED, count > 0 and "true" or "false")
@@ -426,10 +1135,10 @@ local function handleDetection(tParams)
         if count > 0 and eventType == "new" then
             fireEvent("Cat Detected")
             fireEvent("Object Detected")
-            recordHistory(friendly .. " detected", "Info", friendly .. " Detected")
+            recordHistory(friendly .. " detected", "Info", objectHistoryType(objType), nil, "objects")
         elseif count == 0 then
             fireEvent("Object Left")
-            recordHistory(friendly .. " left", "Info", friendly .. " Left")
+            recordHistory(friendly .. " left", "Info", objectHistoryType(objType), nil, "objects")
         end
     elseif objType == "package" then
         setVar(VAR.PACKAGE_DETECTED, count > 0 and "true" or "false")
@@ -437,21 +1146,25 @@ local function handleDetection(tParams)
         if count > 0 and eventType == "new" then
             fireEvent("Package Detected")
             fireEvent("Object Detected")
-            recordHistory(friendly .. " detected", "Info", friendly .. " Detected")
+            recordHistory(friendly .. " detected", "Info", objectHistoryType(objType), nil, "objects")
         elseif count == 0 then
             fireEvent("Package Left")
             fireEvent("Object Left")
-            recordHistory(friendly .. " left", "Info", friendly .. " Left")
+            recordHistory(friendly .. " left", "Info", objectHistoryType(objType), nil, "objects")
         end
     else
         local info = labelInfo(objType, "object")
         if count > 0 and eventType == "new" then
             fireEvent("Object Detected")
-            recordHistory(info.detected, "Info", info.detected)
+            recordHistory(info.detected, "Info", objectHistoryType(objType), nil, "objects")
         elseif count == 0 then
             fireEvent("Object Left")
-            recordHistory(info.left, "Info", info.left)
+            recordHistory(info.left, "Info", objectHistoryType(objType), nil, "objects")
         end
+    end
+
+    if count > 0 and eventType == "new" then
+        reportTimelineDetection(friendly)
     end
 
     C4:UpdateProperty(PROP_LAST_EVENT, friendly .. (count > 0 and " detected" or " left") .. " — " .. ts)
@@ -470,10 +1183,10 @@ local function handleMotion(tParams)
         setVar(VAR.MOTION_LAST_SEEN, ts)
         C4:UpdateProperty(PROP_LAST_MOTION, ts)
         fireEvent("Motion Detected")
-        recordHistory("Motion detected", "Info", "Motion Detected")
+        recordHistory("Motion detected", "Info", "Motion")
     else
         fireEvent("Motion Stopped")
-        recordHistory("Motion stopped", "Info", "Motion Stopped")
+        recordHistory("Motion stopped", "Info", "Motion")
     end
 end
 
@@ -488,12 +1201,14 @@ local function handleZone(tParams)
 
     if count > 0 then
         fireEvent("Zone Entered")
-        recordHistory(friendly .. " entered zone: " .. friendlyZ, "Info", "Zone Entered")
+        recordHistory(friendly .. " entered zone: " .. friendlyZ, "Info",
+                      objectHistoryType(objType), nil, "zones")
     else
         -- Reset loitering when zone clears
         setVar(VAR.LOITERING_DETECTED, "false")
         fireEvent("Zone Exited")
-        recordHistory(friendly .. " left zone: " .. friendlyZ, "Info", "Zone Exited")
+        recordHistory(friendly .. " left zone: " .. friendlyZ, "Info",
+                      objectHistoryType(objType), nil, "zones")
     end
 end
 
@@ -509,7 +1224,8 @@ local function handleLoitering(tParams)
     setVar(VAR.LOITERING_LAST_SEEN, timestamp())
 
     fireEvent("Loitering Detected")
-    recordHistory(friendly .. " loitering in zone: " .. friendlyZ, "Warning", "Loitering Detected")
+    recordHistory(friendly .. " loitering in zone: " .. friendlyZ, "Warning",
+                  objectHistoryType(objType), nil, "zones")
     C4:UpdateProperty(PROP_LAST_EVENT, friendly .. " loitering in " .. friendlyZ .. " — " .. timestamp())
 end
 
@@ -523,11 +1239,11 @@ local function handleHealth(tParams)
     if online then
         fireEvent("Camera Online")
         setStatus("Online — " .. (cameraName() or ""))
-        recordHistory("Camera came online", "Info", "Camera Online")
+        recordHistory("Camera came online", "Info", "Motion", nil, "status")
     else
         fireEvent("Camera Offline")
         setStatus("Offline")
-        recordHistory("Camera went offline", "Warning", "Camera Offline")
+        recordHistory("Camera went offline", "Warning", "Motion", nil, "status")
     end
 end
 
@@ -598,10 +1314,10 @@ local function handleAudio(tParams)
 
     if info.event ~= "Audio Detected" then fireEvent(info.event) end
     fireEvent("Audio Detected")
-
-    local label = "Audio: " .. info.friendly
-    recordHistory(label, "Info", label)
-    C4:UpdateProperty(PROP_LAST_EVENT, label .. " — " .. ts)
+    local friendly = info.friendly
+    recordHistory("Audio: " .. friendly, "Info",
+                  AUDIO_TO_HISTORY_TYPE[audioType] or "Speaking", nil, "audio")
+    C4:UpdateProperty(PROP_LAST_EVENT, "Audio: " .. friendly .. " — " .. ts)
 end
 
 ------------------------------------------------------------------------
@@ -619,19 +1335,19 @@ local function handleStateChange(tParams)
         setVar(VAR.DETECTION_ENABLED, enabled and "true" or "false")
         if enabled then
             fireEvent("Detection Enabled")
-            recordHistory("Detection enabled", "Info", "Detection Enabled")
+            recordHistory("Detection enabled", "Info", "Motion", nil, "status")
         else
             fireEvent("Detection Disabled")
-            recordHistory("Detection disabled", "Warning", "Detection Disabled")
+            recordHistory("Detection disabled", "Warning", "Motion", nil, "status")
         end
     elseif setting == "recordings" then
         setVar(VAR.RECORDING_ENABLED, enabled and "true" or "false")
         if enabled then
             fireEvent("Recording Enabled")
-            recordHistory("Recording enabled", "Info", "Recording Enabled")
+            recordHistory("Recording enabled", "Info", "Motion", nil, "status")
         else
             fireEvent("Recording Disabled")
-            recordHistory("Recording disabled", "Warning", "Recording Disabled")
+            recordHistory("Recording disabled", "Warning", "Motion", nil, "status")
         end
     end
 end
@@ -658,7 +1374,10 @@ function GetNotificationAttachmentURL(idBinding, tParams)
 
     if window > 0 and lastEvent.id and lastEvent.hasSnapshot
        and (os.time() - lastEvent.timestamp) <= window then
-        local url = base .. "/api/events/" .. lastEvent.id .. "/snapshot.jpg?bbox=1&h=480"
+        -- height, not h: Frigate has no `h` parameter and silently returns
+        -- the full-size frame, so this was attaching a full-resolution JPEG.
+        local url = base .. "/api/events/" .. lastEvent.id
+                    .. "/snapshot.jpg?bbox=1&height=480"
         log(LOG_DEBUG, "Notification image: event snapshot " .. url)
         return url
     end
@@ -668,91 +1387,36 @@ function GetNotificationAttachmentURL(idBinding, tParams)
     return url
 end
 
---- Split a comma-separated label list into an array. Returns an empty table
---- for nil or "", which registerNotificationEvents() reads as "unknown" and
---- answers with the full canonical set.
-local function splitLabels(s)
-    local out = {}
-    for v in tostring(s or ""):gmatch("[^,]+") do out[#out + 1] = v end
-    return out
-end
+--- Register detection events with the History Agent for push notifications.
+local historyRegistered = false
+local historyRegisterRetry = nil
 
---- Register the history event types this camera can emit.
---- Called with no arguments at init (static set only); called again with the
---- camera's own labels when the NVR sends them, so registration matches what
---- this specific camera can actually produce (#28, #29).
---- The complete set is always sent in ONE call, which is correct whether
---- C4:RegisterEvents replaces or accumulates.
-local function registerNotificationEvents(objectLabels, audioLabels)
-    local proxyDevices = C4:GetProxyDevices()
-    if type(proxyDevices) ~= "table" then
-        log(LOG_WARNING, "RegisterEvents skipped — GetProxyDevices returned no table; "
-            .. "history will not surface in the Control4 app")
-        return
-    end
-
-    local proxyDeviceId = nil
-    for id, _ in pairs(proxyDevices) do
-        proxyDeviceId = id
-        break
-    end
+local function registerNotificationEvents()
+    if historyRegistered then return end
+    local proxyDeviceId = proxyDeviceIdForHistory()
     if not proxyDeviceId then
-        log(LOG_WARNING, "RegisterEvents skipped — no proxy device id found; "
-            .. "history will not surface in the Control4 app")
+        -- The camera proxy binding is routinely not up at LateInit. Retrying
+        -- is the difference between history working and not, so this is not
+        -- a warning-and-give-up.
+        if not historyRegisterRetry then
+            log(LOG_DEBUG, "Camera proxy binding not up yet — "
+                .. "registering history in 5s")
+            historyRegisterRetry = C4:SetTimer(5000, function()
+                historyRegisterRetry = nil
+                registerNotificationEvents()
+            end)
+        end
         return
     end
 
-    -- Every event type passed to recordHistory() must be registered here, or
-    -- Navigator has no registration to match the stored record against.
-    local seen, types = {}, {}
-    local function addType(t)
-        if t and t ~= "" and not seen[t] then seen[t] = true; types[#types + 1] = t end
-    end
-
-    -- Static types, always registered.
-    addType("Object Detected")   addType("Object Left")
-    addType("Motion Detected")   addType("Motion Stopped")
-    addType("Zone Entered")      addType("Zone Exited")
-    addType("Loitering Detected")
-    addType("Camera Online")     addType("Camera Offline")
-    addType("Audio Detected")
-    addType("Detection Enabled")  addType("Detection Disabled")
-    addType("Recording Enabled")  addType("Recording Disabled")
-
-    -- This camera's own labels. An empty or absent list means "unknown" —
-    -- Frigate was unreachable, or this camera isn't in Frigate's config yet —
-    -- not "this camera detects nothing". Register the full canonical set in
-    -- that case, mirroring the NVR side's "widest safe set on failure"
-    -- fallback; a camera in this state still receives detections through the
-    -- NVR's wildcard MQTT subscriptions, and under-registering means those
-    -- get recorded but never rendered in the Control4 app (final-fix Finding
-    -- B). When real labels are supplied, keep the precise per-camera set.
-    if objectLabels and #objectLabels > 0 then
-        for _, l in ipairs(objectLabels) do
-            local info = labelInfo(l, "object")
-            addType(info.detected)
-            addType(info.left)
-        end
-    else
-        for _, info in pairs(OBJECT_LABELS) do
-            addType(info.detected)
-            addType(info.left)
-        end
-    end
-    if audioLabels and #audioLabels > 0 then
-        for _, l in ipairs(audioLabels) do
-            local info = labelInfo(l, "audio")
-            addType("Audio: " .. info.friendly)
-        end
-    else
-        for _, info in pairs(AUDIO_LABELS) do
-            addType("Audio: " .. info.friendly)
-        end
-    end
-
+    -- Registered from HISTORY_EVENTS, so a type that can be recorded is always
+    -- one Navigator can match a stored record against. Every type is
+    -- registered whatever the category switches say: the switches decide what
+    -- gets written, not what Navigator is able to display, so turning one back
+    -- on needs no re-registration.
     local typeList = ""
-    for _, t in ipairs(types) do
-        typeList = typeList .. '<type name="' .. C4:XmlEscapeString(t) .. '"/>'
+    for _, e in ipairs(HISTORY_EVENTS) do
+        typeList = typeList .. '<type name="' .. C4:XmlEscapeString(e[1]) .. '"/>'
     end
 
     local xml = '<events>'
@@ -764,8 +1428,11 @@ local function registerNotificationEvents(objectLabels, audioLabels)
         .. '</category></categories></events>'
 
     local result = C4:RegisterEvents(xml)
-    if result == 0 then
-        log(LOG_INFO, "Registered notification events for device " .. proxyDeviceId)
+    if result == 0 or result == true then
+        historyRegistered = true
+        log(LOG_INFO, "Registered history events for camera proxy "
+            .. tostring(proxyDeviceId) .. " under " .. HISTORY_CATEGORY
+            .. "/" .. HISTORY_SUBCATEGORY)
     else
         log(LOG_WARNING, "RegisterEvents returned: " .. tostring(result))
     end
@@ -781,10 +1448,10 @@ function UIRequest(sCommand, tParams)
         return getStreamURLs(tParams)
     end
     if sCommand == "GET_SNAPSHOT_QUERY_STRING" then
-        return getSnapshotQueryString()
+        return getSnapshotQueryString(tParams)
     end
     if sCommand == "GET_MJPEG_QUERY_STRING" then
-        return getMJPEGQueryString()
+        return getMJPEGQueryString(tParams)
     end
     if sCommand == "GET_RTSP_H264_QUERY_STRING" then
         return getRTSPH264QueryString()
@@ -803,7 +1470,7 @@ function getStreamURLs(tParams)
 
     local mjpegURL    = "http://" .. host .. ":" .. PORT_HTTP .. "/api/" .. cam
     local snapshotURL = "http://" .. host .. ":" .. PORT_HTTP .. "/api/" .. cam .. "/latest.jpg"
-    local rtspURL     = "rtsp://" .. host .. ":" .. PORT_RTSP .. "/" .. (src or cam)
+    local rtspURL     = "rtsp://" .. host .. ":" .. PORT_RTSP .. "/" .. (rtspPath() or cam)
 
     local key = tParams and tParams["KEY"] or "1"
 
@@ -821,24 +1488,53 @@ end
 -- Legacy Query String Handlers (fallback for older navigators)
 ------------------------------------------------------------------------
 
-function getMJPEGQueryString()
+--- Frigate resizes on `height`. `h` is not one of its parameters and is
+--- silently ignored, returning the full-size frame -- which is why asking for
+--- a thumbnail used to deliver a 2K JPEG. bbox and timestamp suppress the
+--- debug overlays Frigate would otherwise draw on it.
+local function frigateImageParams(sizeY, extra)
+    local h = tonumber(sizeY)
+    if not h or h <= 0 then return extra or "" end
+    h = math.floor(h)
+    if h < 120 then h = 120 elseif h > 1080 then h = 1080 end
+    return "?height=" .. h .. "&bbox=0&timestamp=0" .. (extra or "")
+end
+
+function getMJPEGQueryString(tParams)
     local cam = cameraName()
     if not cam then return "" end
-    -- Frigate serves MJPEG at /api/<camera_name> (multipart/x-mixed-replace)
+    tParams = tParams or {}
+    -- Frigate serves MJPEG at /api/<camera_name> (multipart/x-mixed-replace).
+    -- DELAY is the gap between frames in ms; Frigate wants frames per second.
+    local fps
+    local delay = tonumber(tParams.DELAY)
+    if delay and delay > 0 then
+        fps = math.floor(1000 / delay)
+        if fps < 1 then fps = 1 elseif fps > 10 then fps = 10 end
+    end
     local path = "api/" .. cam
+        .. frigateImageParams(tParams.SIZE_Y, fps and ("&fps=" .. fps) or nil)
     return "<mjpeg_query_string>" .. C4:XmlEscapeString(path) .. "</mjpeg_query_string>"
 end
 
 function getRTSPH264QueryString()
-    local src = streamName()
+    local src = rtspPath()
     if not src then return "" end
     return "<rtsp_h264_query_string>" .. C4:XmlEscapeString(src) .. "</rtsp_h264_query_string>"
 end
 
-function getSnapshotQueryString()
+--- Navigator asks for the size it is about to draw. The camera list asks for
+--- a thumbnail of every camera at once, so honouring that is the difference
+--- between a page that loads and one that spins.
+function getSnapshotQueryString(tParams)
     local cam = cameraName()
     if not cam then return "" end
+    tParams = tParams or {}
     local path = "api/" .. cam .. "/latest.jpg"
+        .. frigateImageParams(tParams.SIZE_Y, "&quality=70")
+    log(LOG_DEBUG, "Snapshot requested at "
+        .. tostring(tParams.SIZE_X) .. "x" .. tostring(tParams.SIZE_Y)
+        .. " -> " .. path)
     return "<snapshot_query_string>" .. C4:XmlEscapeString(path) .. "</snapshot_query_string>"
 end
 
@@ -924,16 +1620,6 @@ function ExecuteCommand(sCommand, tParams)
                 C4:UpdateProperty(PROP_SUB_STREAM, tParams.use_sub_stream)
             end
             updateProxy()
-
-            local objL = splitLabels(tParams.object_labels)
-            local audL = splitLabels(tParams.audio_labels)
-            log(LOG_DEBUG, "Labels for this camera — objects: " .. tostring(tParams.object_labels)
-                .. " | audio: " .. tostring(tParams.audio_labels))
-            -- Keep the set across a restart (#30). Stored as the CSV that came
-            -- over the wire, so what is restored is exactly what was sent.
-            C4:PersistSetValue(PERSIST_OBJECT_LABELS, tostring(tParams.object_labels or ""))
-            C4:PersistSetValue(PERSIST_AUDIO_LABELS,  tostring(tParams.audio_labels or ""))
-            registerNotificationEvents(objL, audL)
         end
     elseif sCommand == "FRIGATE_DETECTION" then
         handleDetection(tParams or {})
@@ -961,6 +1647,10 @@ function ExecuteCommand(sCommand, tParams)
         handleHealth(tParams or {})
     elseif sCommand == "FRIGATE_AUDIO" then
         handleAudio(tParams or {})
+    elseif sCommand == "FRIGATE_REVIEW" then
+        handleReview(tParams)
+    elseif sCommand == "FRIGATE_OBJECT_DESCRIPTION" then
+        handleObjectDescription(tParams)
     elseif sCommand == "FRIGATE_STATE" then
         handleStateChange(tParams or {})
     elseif sCommand == "IDENTIFY_CAMERA" then
@@ -983,6 +1673,10 @@ end
 function OnPropertyChanged(sProperty)
     if sProperty == PROP_HOST or sProperty == PROP_CAMERA or sProperty == PROP_SUB_STREAM then
         updateProxy()
+    elseif sProperty == PROP_STREAM_SUFFIX or sProperty == PROP_INCLUDE_AUDIO then
+        updateProxy()
+    elseif sProperty == PROP_TIMELINE then
+        refreshTimelineStatus()
     end
 end
 
@@ -996,22 +1690,22 @@ function OnDriverLateInit()
     -- Initialize variables for Composer programming
     initVariables()
 
-    -- Register events for push notification support, using the label set the
-    -- NVR last sent us (#30). Nothing resends it on a solo camera restart, so
-    -- without this the registration would fall back to the canonical set and
-    -- drop this camera's non-canonical labels until a manual Composer action.
-    -- An absent value keeps the previous behaviour: no labels, so the full
-    -- canonical set is registered.
-    local objCsv = C4:PersistGetValue(PERSIST_OBJECT_LABELS)
-    local audCsv = C4:PersistGetValue(PERSIST_AUDIO_LABELS)
-    if (objCsv and objCsv ~= "") or (audCsv and audCsv ~= "") then
-        log(LOG_INFO, "Restored labels from persisted config — objects: "
-            .. tostring(objCsv) .. " | audio: " .. tostring(audCsv))
-    end
-    registerNotificationEvents(splitLabels(objCsv), splitLabels(audCsv))
+    -- Register events for push notification support
+    registerNotificationEvents()
 
     -- Update proxy with current config (address, ports, stream URLs)
     updateProxy()
+
+    -- Agents are not always up when a driver loads, so look again shortly
+    -- after rather than reporting "not installed" for the rest of the session.
+    -- This applies to the History agent as much as the Timeline one: without
+    -- it, every entry silently loses its picture for the rest of the session.
+    refreshTimelineStatus()
+    C4:SetTimer(15000, function()
+        resolveTimeline(true)
+        refreshTimelineStatus()
+        resolveHistoryAgent(true)
+    end)
 end
 
 function OnDriverDestroyed()
