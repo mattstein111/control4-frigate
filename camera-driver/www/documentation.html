@@ -170,13 +170,46 @@
   </table>
 
   <h2>History</h2>
-  <p>Every event above is written to this camera's history and shown in the Control4 app, under
-  the same name as the event. Detections of labels with no event of their own are recorded under
-  their own name, for example <em>Bicycle Detected</em>. Loitering, Camera Offline, Detection
-  Disabled and Recording Disabled are recorded as warnings; everything else is informational.</p>
+  <p>Events are written to this camera's history and shown in the Control4 app. Entries use
+  Control4's own camera event types &mdash; <em>Person</em>, <em>Vehicle</em>, <em>Animal</em>,
+  <em>Package</em>, <em>Face</em>, <em>License Plate</em>, <em>Motion</em> and the audio types
+  &mdash; because the app only shows a picture for those. Frigate's labels are mapped onto them, and
+  the details (the object, the zone, a GenAI summary) go in the entry's description. Loitering,
+  Camera Offline, Detection Disabled and Recording Disabled are recorded as warnings; everything
+  else is informational.</p>
   <div class="important">
     The project needs both the <strong>History</strong> agent and the <strong>Navigation</strong>
     agent. Without the History agent nothing is stored, and nothing warns you.
+  </div>
+
+  <h3>One entry per incident</h3>
+  <p>Each Frigate <strong>review item</strong> &mdash; one incident, however many objects came and
+  went &mdash; becomes a single history entry with its snapshot attached. The entry is headed by the
+  most telling object in it: a person, then a package, a vehicle, an animal. Frigate lists a delivery
+  as <code>amazon, car, person</code>, and this files it under <em>Person</em>.</p>
+  <p>Where Frigate writes <a href="https://docs.frigate.video/configuration/genai/review_summaries">GenAI
+  review summaries</a>, the entry's text is the summary (<em>Person taking out trash</em>). Frigate
+  publishes the summary after the incident ends, so the entry waits for it; if none arrives, the
+  object list is used instead, with any recognised face named (<em>Joe (person)</em>).</p>
+
+  <h3>History settings</h3>
+  <table>
+    <tr><th>Property</th><th>Default</th><th>Description</th></tr>
+    <tr><td>Record Review Incidents</td><td>Yes</td><td>One entry per Frigate review item, with its snapshot.</td></tr>
+    <tr><td>Review Severity</td><td>Alerts only</td><td>Which Frigate review severities get an entry.</td></tr>
+    <tr><td>Review Summary Wait (seconds)</td><td>45</td><td>How long to wait for a GenAI summary after an incident ends. Set to <code>Off</code> if Frigate has no GenAI review summaries.</td></tr>
+    <tr><td>Attach Detection Images</td><td>Yes</td><td>Attach the snapshot to incident entries.</td></tr>
+    <tr><td>Record GenAI Object Descriptions</td><td>No</td><td>An extra entry for each GenAI object description. Off because one delivery would otherwise appear as several rows.</td></tr>
+    <tr><td>Record Object Detections</td><td>Yes</td><td>An entry each time an object appears or leaves.</td></tr>
+    <tr><td>Record Motion Events</td><td>No</td><td>Motion Detected and Motion Stopped. Off because Frigate reports every change.</td></tr>
+    <tr><td>Record Zone Events</td><td>Yes</td><td>Zone entered and exited, and loitering.</td></tr>
+    <tr><td>Record Audio Events</td><td>Yes</td><td>Each audio detection.</td></tr>
+    <tr><td>Record Camera Status</td><td>Yes</td><td>Camera online and offline, detection and recording switched on and off.</td></tr>
+  </table>
+  <p>Switching a category off only skips its history entry. Its events still fire for programming.</p>
+  <div class="note">
+    Pictures need the History agent. Where it is missing, entries are still written, as text. The
+    driver keeps the last 20 pictures per camera on the controller and reuses the files.
   </div>
 
   <h2>Push notifications</h2>
