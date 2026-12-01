@@ -405,7 +405,7 @@ Audio-detection events (Speech / Bark / Scream, etc.) are entirely separate — 
 
 ### Away from home
 
-The video and image addresses the driver hands out are the Frigate server's LAN addresses. Viewing cameras and notification images away from home has not been validated with this driver. Test it on site before promising it to a customer.
+Viewing cameras in the Control4 app away from home has been validated with this driver. It depends on the Control4 system's own remote access being set up and working, as it does for any other camera.
 
 ---
 
@@ -450,7 +450,7 @@ Things to know:
 - **Older detections are never used.** Outside the window the picture is the live view, so a motion notification never shows someone from twenty minutes ago.
 - **Frigate must be saving snapshots** for the camera (`snapshots: enabled: true`), or the live view is used.
 - After the camera driver restarts, the live view is used until the next detection.
-- The picture is fetched from the Frigate server's LAN address. See [Away from home](#away-from-home).
+- The picture's address points at the Frigate server on the LAN, exactly as the live snapshot's always has. Whether pictures load in notifications received away from home is unchanged by this feature.
 
 ---
 
@@ -856,7 +856,7 @@ Delete the camera drivers and the NVR driver from the project in Composer. Nothi
 | **Video on touchscreens but not in the app** | go2rtc has no stream of the expected name, or no active source | Open `rtsp://<frigate-ip>:8554/<camera_name>_sub` in VLC. If it fails, see [Preparing Frigate](#preparing-frigate). |
 | **Plays in VLC but not in the app** | The stream is H.265 | Set the camera's sub-stream to H.264 |
 | **Door station / single-stream camera has no video in the app** | It has no `_sub` stream | Run **Create / Relink Cameras** (needs port 1984), or set **Use Sub Stream** to **No** on that camera |
-| **Video at home but not away** | Streams are LAN addresses | See [Away from home](#away-from-home) |
+| **Video at home but not away** | The Control4 system's remote access | Remote viewing works with this driver. Check that other remote features of the system work from the same phone. |
 | **RTSP Camera Test fails** | H.265 sub-stream, or go2rtc stream inactive | Expected for H.265. For RTSP, use H.264 sub-streams. |
 | **No sound in the app** | Audio isn't G.711 μ-law passed straight through | See [Audio](#audio--working-with-a-caveat) |
 
@@ -908,7 +908,6 @@ Set Log Mode back to `Off` when done — logging adds overhead.
 - **Fixed ports for video:** 5000 and 8554. Frigate's authenticated port (8971) is not supported.
 - **Fixed MQTT topic prefix:** `frigate`. No MQTT over TLS.
 - **Fixed go2rtc stream names:** `<camera>` and `<camera>_sub`.
-- **Viewing away from home is not validated.** See [Away from home](#away-from-home).
 - **Notification pictures show the camera's latest detection**, not necessarily the event that triggered the notification.
 
 ---
