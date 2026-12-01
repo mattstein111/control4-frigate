@@ -335,5 +335,57 @@ check("unknown camera gets empty label lists",
       cfg2 and cfg2.params.object_labels == "" and cfg2.params.audio_labels == "",
       cfg2 and cfg2.params.object_labels)
 
+-- Auto-update release selection (#34). The release after a rejected one used
+-- to be skipped, so a prerelease at the top of GitHub's list hid the stable
+-- release beneath it from every Release-channel install.
+local function rel(tag, prerelease, draft)
+    return '{"url":"u","html_url":"https://github.com/x/y/releases/tag/' .. tag .. '",'
+        .. '"author":{"login":"a","html_url":"https://github.com/a"},'
+        .. '"tag_name":"' .. tag .. '","draft":' .. tostring(draft or false)
+        .. ',"prerelease":' .. tostring(prerelease)
+        .. ',"assets":[{"name":"frigate-nvr.c4z","browser_download_url":"https://dl/' .. tag .. '/frigate-nvr.c4z"},'
+        .. '{"name":"frigate-camera.c4z","browser_download_url":"https://dl/' .. tag .. '/frigate-camera.c4z"}]}'
+end
+local function list(...) return "[" .. table.concat({...}, ",") .. "]" end
+local function pick(body, channel)
+    local r = selectReleaseForTest(body, channel)
+    return r and r.tag or nil, r
+end
+
+local betaOnTop = list(rel("v1.0.1-beta", true), rel("v1.0.0", false), rel("v0.9.0-rc.2", true))
+check("Release channel finds the stable release beneath a prerelease",
+      pick(betaOnTop, "Release") == "v1.0.0", (pick(betaOnTop, "Release")))
+check("Beta channel takes the prerelease on top",
+      pick(betaOnTop, "Beta") == "v1.0.1-beta", (pick(betaOnTop, "Beta")))
+
+local twoBetas = list(rel("v1.1.0-beta", true), rel("v1.0.2-rc.1", true), rel("v1.0.1", false), rel("v1.0.0", false))
+check("Release channel passes over consecutive prereleases",
+      pick(twoBetas, "Release") == "v1.0.1", (pick(twoBetas, "Release")))
+
+local draftOnTop = list(rel("v2.0.0", false, true), rel("v1.0.1-beta", true), rel("v1.0.0", false))
+check("Beta channel takes the release right after a draft",
+      pick(draftOnTop, "Beta") == "v1.0.1-beta", (pick(draftOnTop, "Beta")))
+check("Release channel skips a draft and a prerelease",
+      pick(draftOnTop, "Release") == "v1.0.0", (pick(draftOnTop, "Release")))
+
+local stableOnTop = list(rel("v1.0.1", false), rel("v1.0.1-beta", true), rel("v1.0.0", false))
+check("Release channel takes a stable release on top", pick(stableOnTop, "Release") == "v1.0.1")
+check("Beta channel takes a stable release on top",    pick(stableOnTop, "Beta") == "v1.0.1")
+
+local onlyBetas = list(rel("v0.9.0-rc.2", true), rel("v0.9.0-rc.1", true))
+check("Release channel returns nothing when every release is a prerelease",
+      pick(onlyBetas, "Release") == nil, (pick(onlyBetas, "Release")))
+
+-- Assets and prerelease flag must come from the chosen release, not a neighbour.
+local _, chosen = pick(betaOnTop, "Release")
+check("chosen release carries its own assets",
+      chosen and chosen.assets["frigate-nvr.c4z"] == "https://dl/v1.0.0/frigate-nvr.c4z",
+      chosen and chosen.assets["frigate-nvr.c4z"])
+check("chosen release carries its own prerelease flag", chosen and chosen.prerelease == false)
+local _, chosenBeta = pick(betaOnTop, "Beta")
+check("prerelease on top carries its own assets",
+      chosenBeta and chosenBeta.assets["frigate-camera.c4z"] == "https://dl/v1.0.1-beta/frigate-camera.c4z",
+      chosenBeta and chosenBeta.assets["frigate-camera.c4z"])
+
 realWrite(failures == 0 and "\nALL PASS\n" or ("\n" .. failures .. " FAILURE(S)\n"))
 os.exit(failures == 0 and 0 or 1)

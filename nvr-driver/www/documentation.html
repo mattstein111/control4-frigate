@@ -8,7 +8,7 @@
     h2 { color: #2980b9; border-bottom: 1px solid #eee; padding-bottom: 5px; }
     h3 { color: #2c3e50; }
     table { border-collapse: collapse; width: 100%; margin: 10px 0; }
-    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; vertical-align: top; }
     th { background-color: #2980b9; color: white; }
     code { background-color: #f4f4f4; padding: 2px 6px; border-radius: 3px; font-size: 0.9em; }
     .note { background-color: #fef9e7; border-left: 4px solid #f1c40f; padding: 10px; margin: 10px 0; }
@@ -17,167 +17,248 @@
   </style>
 </head>
 <body>
-  <h1>Frigate NVR Controller for Control4</h1>
-  <p>Auto-discovers cameras from Frigate NVR, creates Control4 camera drivers, and delivers
-  real-time detection events via MQTT.</p>
+  <h1>Frigate NVR Driver for Control4</h1>
+  <p>Connects to one Frigate NVR server, creates a <strong>Frigate Camera</strong> driver for each
+  camera it finds, and routes Frigate's detection events to those cameras over MQTT.
+  Add one Frigate NVR driver per project.</p>
+
+  <p>The full guide, with diagrams, is at
+  <code>https://github.com/mattstein111/control4-frigate</code>.</p>
+
+  <div class="important">
+    <strong>Before you start:</strong> load <code>frigate-camera.c4z</code> onto the controller as
+    well (Driver &rarr; Add or Update Driver or Agent). This driver creates camera devices from
+    that file and cannot create them without it.
+  </div>
 
   <h2>Quick Start</h2>
   <ol>
-    <li>Ensure <code>frigate-camera.c4z</code> is loaded on the controller (System Design &rarr; Manage Drivers)</li>
-    <li>Add the <strong>Frigate NVR</strong> driver to your project</li>
-    <li>Set <strong>Frigate Host</strong> and <strong>MQTT Broker</strong> addresses</li>
-    <li>Verify <strong>Frigate Status</strong> shows "Online" and <strong>MQTT Status</strong> shows "Connected"</li>
-    <li>Run the <strong>Discover Cameras</strong> action &mdash; camera drivers appear automatically</li>
-    <li>Move each camera driver to the appropriate room</li>
-    <li>Optionally run <strong>Rename Cameras to Frigate Names</strong> for clean display names</li>
+    <li>Load both <code>frigate-nvr.c4z</code> and <code>frigate-camera.c4z</code>
+        (Driver &rarr; Add or Update Driver or Agent).</li>
+    <li>Add <strong>Frigate NVR</strong> to the project. Any room will do.</li>
+    <li>Set <strong>Frigate Host</strong> to the Frigate server's IP address.
+        <strong>MQTT Broker</strong> fills in from Frigate's own configuration. Check that it is an
+        address the controller can reach, and replace it if it is a Docker name or
+        <code>127.0.0.1</code>.</li>
+    <li>Wait for <strong>Frigate Status</strong> to show <code>Online &mdash; Frigate x.y.z</code>
+        and <strong>MQTT Status</strong> to show <code>Connected</code>.</li>
+    <li>On the Actions tab, run <strong>Create / Relink Cameras</strong>. One camera driver appears
+        per Frigate camera, named <code>Frigate &mdash; Front Door</code> and so on, in this
+        driver's room.</li>
+    <li>Move each camera to its room.</li>
+    <li>Run <strong>Synchronize Cameras with Frigate</strong> to rename them to plain names
+        (<code>Front Door</code>).</li>
+    <li>Add the <strong>History</strong> and <strong>Navigation</strong> agents if the project
+        does not have them. Without them, events do not appear in the Control4 app.</li>
   </ol>
 
   <div class="success">
-    <strong>That's it!</strong> Detection events, history, and Composer variables start flowing
-    automatically. Each camera records events to its own history timeline.
+    Detection events, history and Composer variables start flowing as soon as MQTT is connected.
+    Program against the events on each <strong>camera</strong> driver, not on this one.
   </div>
 
-  <h2>Actions</h2>
+  <h2>Requirements</h2>
+  <ul>
+    <li>Control4 OS 3.3.0 or newer. Developed and tested on OS 3.4.3.</li>
+    <li>Frigate 0.14 or newer, with MQTT enabled and its default topic prefix
+        (<code>frigate</code>).</li>
+    <li>Frigate's unauthenticated port <strong>5000</strong> reachable on the LAN. Frigate's
+        authenticated port 8971 is not supported.</li>
+    <li>An MQTT broker without TLS (normally port 1883).</li>
+  </ul>
+
+  <h3>Network</h3>
   <table>
-    <tr><th>Action</th><th>Description</th></tr>
-    <tr>
-      <td><strong>Create / Relink Cameras</strong></td>
-      <td>Queries Frigate API for all cameras. First adopts any existing Frigate Camera drivers
-      that are not tracked by this NVR (e.g. after replacing the NVR driver). Then creates a new
-      camera driver for each camera not yet present. Existing cameras are updated with current
-      host/sub-stream settings. Safe to run multiple times.</td>
-    </tr>
-    <tr>
-      <td><strong>Rename Cameras to Frigate Names</strong></td>
-      <td>Renames all managed camera drivers to match Frigate names (title-cased, underscores to spaces).
-      e.g. <code>driveway_to_gate</code> &rarr; <code>Driveway To Gate</code>. Refreshes the Composer project tree.</td>
-    </tr>
-    <tr>
-      <td><strong>Reconnect MQTT</strong></td>
-      <td>Disconnects and reconnects the MQTT client. Use if events stop flowing.</td>
-    </tr>
-    <tr>
-      <td><strong>Check Frigate Status</strong></td>
-      <td>Tests Frigate API connectivity and reports the Frigate version.</td>
-    </tr>
-    <tr>
-      <td><strong>Remove All Cameras</strong></td>
-      <td>Clears the NVR driver's camera tracking. Camera drivers must be removed manually in Composer.</td>
-    </tr>
+    <tr><th>From</th><th>To</th><th>Port</th><th>Used for</th></tr>
+    <tr><td>Controller</td><td>Frigate</td><td>5000</td><td>Camera discovery, status, snapshot health check</td></tr>
+    <tr><td>Controller</td><td>Frigate (go2rtc)</td><td>1984</td><td>Detecting which cameras have a sub-stream</td></tr>
+    <tr><td>Controller</td><td>MQTT broker</td><td>1883</td><td>Detection events</td></tr>
+    <tr><td>Touchscreens, on-screen</td><td>Frigate</td><td>5000</td><td>MJPEG video and snapshots</td></tr>
+    <tr><td>Phones and tablets</td><td>Frigate (go2rtc)</td><td>8554</td><td>RTSP video</td></tr>
+    <tr><td>Controller</td><td>github.com</td><td>443</td><td>Auto Update only</td></tr>
   </table>
+  <div class="note">
+    Video does not pass through the controller. Every touchscreen and phone that shows a camera
+    must be able to reach the Frigate server itself. Check this on sites with separate VLANs.
+  </div>
 
   <h2>Properties</h2>
   <table>
     <tr><th>Property</th><th>Default</th><th>Description</th></tr>
-    <tr><td>Frigate Host</td><td><em>(required)</em></td><td>Frigate server IP address</td></tr>
-    <tr><td>Frigate Port</td><td><code>5000</code></td><td>Frigate REST API port</td></tr>
-    <tr><td>Frigate Username</td><td><em>(optional)</em></td><td>Username for Frigate HTTP auth (leave blank if auth is disabled)</td></tr>
-    <tr><td>Frigate Password</td><td><em>(optional)</em></td><td>Password for Frigate HTTP auth</td></tr>
-    <tr><td>MQTT Broker</td><td><em>(required)</em></td><td>MQTT broker IP address</td></tr>
-    <tr><td>MQTT Port</td><td><code>1883</code></td><td>MQTT broker port</td></tr>
-    <tr><td>MQTT Username</td><td><em>(optional)</em></td><td>Username for MQTT broker auth (leave blank if no auth)</td></tr>
-    <tr><td>MQTT Password</td><td><em>(optional)</em></td><td>Password for MQTT broker auth</td></tr>
-    <tr><td>Use Sub Streams</td><td>Yes</td><td>H.264 720p sub-streams (recommended for Control4)</td></tr>
-    <tr><td>Frigate Status</td><td><em>auto</em></td><td>Frigate API connection status</td></tr>
-    <tr><td>MQTT Status</td><td><em>auto</em></td><td>MQTT broker connection status</td></tr>
-    <tr><td>Camera Count</td><td><em>auto</em></td><td>Number of managed camera drivers</td></tr>
-    <tr><td>Managed Cameras</td><td><em>auto</em></td><td>Comma-separated list of managed camera names</td></tr>
+    <tr><td>Frigate Host</td><td><em>required</em></td><td>IP address of the Frigate server.</td></tr>
+    <tr><td>Frigate Port</td><td><code>5000</code></td><td>Port for this driver's API calls. Camera video always uses 5000 and 8554, whatever is set here.</td></tr>
+    <tr><td>Frigate Username<br>Frigate Password</td><td><em>blank</em></td><td>Sent as HTTP Basic auth on this driver's API calls only, for a Frigate behind a reverse proxy. Leave blank for a normal install. Camera video is never authenticated.</td></tr>
+    <tr><td>MQTT Broker</td><td><em>from Frigate</em></td><td>Broker IP address. Filled in from Frigate's configuration when blank.</td></tr>
+    <tr><td>MQTT Port</td><td><code>1883</code></td><td>Broker port.</td></tr>
+    <tr><td>MQTT Username<br>MQTT Password</td><td><em>blank</em></td><td>Only if the broker requires a login.</td></tr>
+    <tr><td>Use Sub Streams</td><td>Yes</td><td>Phones use the go2rtc stream <code>&lt;camera&gt;_sub</code>. Cameras with no such stream are switched to the main stream automatically.</td></tr>
+    <tr><td>Auto Update</td><td>Off</td><td><code>Off</code>, <code>Release</code> or <code>Beta</code>. See Auto Update below.</td></tr>
+    <tr><td>Log Level<br>Log Mode</td><td>2 - Warning<br>Off</td><td>For troubleshooting. Set Log Mode to <code>Print</code> and Log Level to <code>4 - Debug</code>, then read the Lua tab. Set Log Mode back to <code>Off</code> afterwards.</td></tr>
   </table>
 
-  <h2>MQTT Event Routing</h2>
-  <p>The NVR driver subscribes to Frigate's MQTT topics and routes events to the appropriate camera driver.</p>
+  <h3>Read-only properties</h3>
+  <table>
+    <tr><th>Property</th><th>Shows</th></tr>
+    <tr><td>Driver Version</td><td>The driver's internal build number.</td></tr>
+    <tr><td>Driver Release</td><td>The installed release, for example <code>v1.0.0</code>. Quote this when asking for help.</td></tr>
+    <tr><td>Frigate Status</td><td>See Status values below.</td></tr>
+    <tr><td>MQTT Status</td><td>See Status values below.</td></tr>
+    <tr><td>Cameras in Frigate</td><td>Number of cameras in Frigate's configuration.</td></tr>
+    <tr><td>Cameras in Control4</td><td>Number of camera drivers this driver manages.</td></tr>
+    <tr><td>Managed Cameras</td><td>Frigate names of the managed cameras.</td></tr>
+    <tr><td>Unmatched Cameras</td><td>Names seen on MQTT that have no camera driver. Run <strong>Create / Relink Cameras</strong> for a real camera. Frigate zone names can also appear here and can be ignored.</td></tr>
+    <tr><td>Latest Available Version</td><td>Newest release on the selected update channel.</td></tr>
+    <tr><td>Update Download URL</td><td>Release page, when an update is waiting.</td></tr>
+  </table>
 
-  <h3>Subscribed Topics</h3>
+  <h3>Status values</h3>
+  <table>
+    <tr><th>Property</th><th>Value</th><th>Meaning</th></tr>
+    <tr><td>Frigate Status</td><td>Online &mdash; Frigate x.y.z</td><td>Normal.</td></tr>
+    <tr><td>Frigate Status</td><td>Not Configured &mdash; set Frigate Host</td><td>Frigate Host is blank.</td></tr>
+    <tr><td>Frigate Status</td><td>Offline &mdash; <em>reason</em></td><td>The controller cannot reach Frigate's API. Check the IP, port 5000 and firewall.</td></tr>
+    <tr><td>Frigate Status</td><td>API Error: <em>reason</em></td><td>Frigate answered with an error. HTTP 401 means the port in use requires a login; use port 5000.</td></tr>
+    <tr><td>Frigate Status</td><td>Frigate unavailable (MQTT)</td><td>Frigate announced it is shutting down. Recovers by itself within a minute of Frigate returning.</td></tr>
+    <tr><td>Frigate Status</td><td>Discovering&hellip; / Discovery complete &mdash; N added, M existing / Renamed N cameras</td><td>Result of the last action. Returns to <code>Online</code> within a minute.</td></tr>
+    <tr><td>MQTT Status</td><td>Connected</td><td>Normal.</td></tr>
+    <tr><td>MQTT Status</td><td>Not Configured &mdash; set MQTT Broker</td><td>MQTT Broker is blank.</td></tr>
+    <tr><td>MQTT Status</td><td>Connecting&hellip;</td><td>If it stays here, the broker address or port is wrong or blocked.</td></tr>
+    <tr><td>MQTT Status</td><td>Connect failed: <em>reason</em></td><td>The broker refused the connection, usually a login problem. Retries every 30 seconds.</td></tr>
+    <tr><td>MQTT Status</td><td>Disconnected</td><td>Connection lost. Retries every 30 seconds.</td></tr>
+    <tr><td>MQTT Status</td><td>Error: C4:MQTT() not available</td><td>The controller is running an OS older than 3.3.0.</td></tr>
+  </table>
+
+  <h2>Actions</h2>
+  <table>
+    <tr><th>Action</th><th>What it does</th></tr>
+    <tr>
+      <td><strong>Create / Relink Cameras</strong></td>
+      <td>Reads the camera list from Frigate. Adopts any Frigate Camera drivers already in the
+      project that this driver is not tracking, then creates a driver for each camera that has
+      none. Existing cameras are sent the current host, sub-stream setting and detection labels.
+      Safe to run again; it never creates duplicates.</td>
+    </tr>
+    <tr>
+      <td><strong>Synchronize Cameras with Frigate</strong></td>
+      <td>Does everything Create / Relink does, then renames every managed camera to its Frigate
+      name in title case (<code>driveway_to_gate</code> &rarr; <code>Driveway To Gate</code>).
+      <strong>This replaces any name you have given a camera in Composer.</strong></td>
+    </tr>
+    <tr>
+      <td><strong>Reconnect MQTT</strong></td>
+      <td>Drops and re-opens the MQTT connection. Use if events stop.</td>
+    </tr>
+    <tr>
+      <td><strong>Check Frigate Status</strong></td>
+      <td>Tests the Frigate API and shows the Frigate version. Also reconnects MQTT if it is down.</td>
+    </tr>
+    <tr>
+      <td><strong>Check for Updates Now</strong></td>
+      <td>Checks GitHub for a newer release. With Auto Update <code>Off</code> it only reports what
+      is available. With a channel selected it installs a newer release if there is one.</td>
+    </tr>
+    <tr>
+      <td><strong>Remove All Cameras</strong></td>
+      <td>Clears this driver's list of cameras. It does not delete the camera drivers; remove
+      those in Composer. Cameras left in the project are adopted again the next time this driver
+      starts or Create / Relink Cameras is run.</td>
+    </tr>
+  </table>
+
+  <h2>What runs automatically</h2>
+  <ul>
+    <li><strong>At startup:</strong> tracking for deleted cameras is dropped, untracked Frigate
+        Camera drivers are adopted, and MQTT connects. New cameras are <em>not</em> created at
+        startup; run Create / Relink Cameras after adding a camera to Frigate.</li>
+    <li><strong>Every 60 seconds:</strong> Frigate Status is refreshed and MQTT is reconnected if
+        it is down.</li>
+    <li><strong>Every 24 hours:</strong> an update check, if Auto Update is not <code>Off</code>.</li>
+  </ul>
+
+  <h2>Detection labels</h2>
+  <p>This driver listens for exactly the labels Frigate is configured to produce
+  (<code>objects.track</code> and <code>audio.listen</code>, including per-camera overrides).
+  After adding a label in Frigate, restart Frigate and run
+  <strong>Create / Relink Cameras</strong> so each camera learns its new labels.
+  With Log Level at <code>3 - Info</code> the driver prints what it subscribed to:</p>
+  <pre>Subscribed to objects: car, package, person | audio: bark, car_alarm, speech</pre>
+
+  <h2>MQTT topics</h2>
   <table>
     <tr><th>Topic</th><th>Purpose</th></tr>
-    <tr><td><code>frigate/available</code></td><td>Frigate online/offline &rarr; all cameras</td></tr>
-    <tr><td><code>frigate/+/person</code></td><td>Person count per camera</td></tr>
-    <tr><td><code>frigate/+/car</code></td><td>Car count per camera</td></tr>
-    <tr><td><code>frigate/+/dog</code></td><td>Dog count per camera</td></tr>
-    <tr><td><code>frigate/+/cat</code></td><td>Cat count per camera</td></tr>
-    <tr><td><code>frigate/+/motion</code></td><td>Motion ON/OFF per camera</td></tr>
-    <tr><td><code>frigate/+/+/+</code></td><td>Zone events (camera/zone/object)</td></tr>
-    <tr><td><code>frigate/events</code></td><td>Full event JSON (for loitering detection)</td></tr>
+    <tr><td><code>frigate/available</code></td><td>Frigate online or offline, sent to all cameras</td></tr>
+    <tr><td><code>frigate/events</code></td><td>Loitering, and the event id used for notification images</td></tr>
+    <tr><td><code>frigate/+/motion</code></td><td>Motion on or off</td></tr>
+    <tr><td><code>frigate/+/detect/state</code><br><code>frigate/+/recordings/state</code></td><td>Detection and recording switched on or off</td></tr>
+    <tr><td><code>frigate/+/&lt;label&gt;</code></td><td>Object count per camera, one topic per configured label</td></tr>
+    <tr><td><code>frigate/+/+/&lt;label&gt;</code></td><td>Object count per zone</td></tr>
+    <tr><td><code>frigate/+/audio/&lt;label&gt;</code></td><td>Audio detections, one topic per configured label</td></tr>
   </table>
 
-  <h3>Event Flow</h3>
-  <pre>
-Camera &rarr; Frigate detects object &rarr; MQTT broker
-    &darr;
-NVR Driver (parses topic, determines camera + event type)
-    &darr;
-Camera Driver (fires Control4 events, updates variables, records history)
-    &darr;
-Composer programming triggers (lights, locks, scenes, notifications)
-  </pre>
-
-  <h2>How It Works</h2>
-  <ul>
-    <li>Each camera is an <strong>independent driver instance</strong> &mdash; placeable in any room</li>
-    <li>The NVR driver tracks cameras persistently (survives reboots)</li>
-    <li>On startup, stale tracking entries are cleaned up and orphan cameras are adopted automatically</li>
-    <li>MQTT auto-reconnects on disconnect (30-second interval)</li>
-    <li>Camera drivers work standalone for streaming even without the NVR driver</li>
-  </ul>
-
+  <h2>Auto Update</h2>
+  <table>
+    <tr><th>Setting</th><th>Behaviour</th></tr>
+    <tr><td>Off</td><td>Never contacts GitHub by itself. Update by loading new <code>.c4z</code> files in Composer.</td></tr>
+    <tr><td>Release</td><td>Installs new stable releases.</td></tr>
+    <tr><td>Beta</td><td>Installs the newest release of any kind, including test builds.</td></tr>
+  </table>
+  <p>When a channel is selected the driver checks once a day, and immediately when the property
+  is changed. It downloads both driver files from the GitHub release and reloads them. Both
+  drivers restart; events pause for a few seconds. Room assignments, programming and properties
+  are kept.</p>
   <div class="note">
-    <strong>Replacing the NVR driver?</strong> If you need to remove and re-add the NVR driver
-    (e.g. after a major update), your existing camera drivers will be adopted automatically when
-    the new NVR starts up. No need to recreate cameras or reassign rooms.
+    Auto Update installs new driver code without anyone on site approving it. Leave it
+    <code>Off</code> on systems where you want to choose when a change happens.
   </div>
 
-  <h2>Composer Programming Examples</h2>
-
-  <h3>Turn on porch light when person detected</h3>
-  <p>Event: <strong>Person Detected</strong> on Front Door camera &rarr; Action: Turn on Porch Light</p>
-
-  <h3>Send notification when car loiters</h3>
-  <p>Event: <strong>Loitering Detected</strong> on Thelma camera &rarr; Action: Send Push Notification</p>
-
-  <h3>Conditional: only when person is present</h3>
-  <p>If <code>PERSON_DETECTED</code> is True on Driveway camera &rarr; ...</p>
-
-  <h3>Conditional: check object count</h3>
-  <p>If <code>PERSON_COUNT</code> > 2 on Front Yard camera &rarr; ...</p>
-
-  <h2>Requirements</h2>
-  <ul>
-    <li>Control4 OS 3.2.0 or newer (required for <code>C4:AddDevice</code> API)</li>
-    <li>Frigate NVR 0.14+ with go2rtc and MQTT enabled</li>
-    <li>MQTT broker accessible from the Control4 controller</li>
-    <li><code>frigate-camera.c4z</code> loaded on the controller before running Discover</li>
-  </ul>
+  <h2>Replacing this driver</h2>
+  <p>You do not need to delete this driver to update it; loading a newer <code>.c4z</code>
+  updates it in place. If you do delete and re-add it, the existing camera drivers are adopted
+  when the new one starts, with their rooms and programming intact. Re-enter the properties
+  above.</p>
 
   <h2>Troubleshooting</h2>
   <table>
-    <tr><th>Problem</th><th>Solution</th></tr>
+    <tr><th>Problem</th><th>What to check</th></tr>
     <tr>
       <td>Frigate Status: Offline</td>
-      <td>Check network connectivity. Verify Frigate API at <code>http://host:5000/api/version</code></td>
+      <td>Open <code>http://&lt;frigate-ip&gt;:5000/api/version</code> in a browser on the same
+      network as the controller. On Docker, port 5000 must be published.</td>
     </tr>
     <tr>
-      <td>MQTT Status: Disconnected</td>
-      <td>Verify broker is running. Check IP and port. Try <strong>Reconnect MQTT</strong> action.</td>
+      <td>MQTT never connects</td>
+      <td>MQTT Broker must be an address the controller can reach. A value copied from Frigate
+      such as <code>mosquitto</code> or <code>127.0.0.1</code> will not work; enter the broker's
+      LAN IP.</td>
     </tr>
     <tr>
-      <td>Discover finds 0 cameras</td>
-      <td>Verify <code>http://host:5000/api/config</code> returns camera data in a browser</td>
+      <td>Create / Relink finds 0 cameras</td>
+      <td><code>http://&lt;frigate-ip&gt;:5000/api/config</code> should list the cameras.</td>
     </tr>
     <tr>
-      <td>Cameras not receiving events</td>
-      <td>Check MQTT Status is "Connected". Verify Managed Cameras lists the camera name.</td>
+      <td>Nothing is created</td>
+      <td><code>frigate-camera.c4z</code> has not been loaded onto the controller.</td>
     </tr>
     <tr>
-      <td>Camera added but no video</td>
-      <td>Camera may not be configured yet. Check its Camera Name and Frigate Host properties.</td>
+      <td>No events on a camera</td>
+      <td>MQTT Status must be <code>Connected</code> and the camera's Frigate name must appear in
+      Managed Cameras. If it appears in Unmatched Cameras, run Create / Relink Cameras.</td>
+    </tr>
+    <tr>
+      <td>A camera has no video on phones</td>
+      <td>See the Frigate Camera driver's documentation.</td>
     </tr>
   </table>
 
-  <div class="important">
-    <strong>Prerequisite:</strong> The <code>frigate-camera.c4z</code> driver must be loaded on the
-    controller before running Discover. Add it via System Design &rarr; Manage Drivers.
-  </div>
+  <h2>Limits</h2>
+  <ul>
+    <li>One Frigate server per Control4 project.</li>
+    <li>Frigate's MQTT topic prefix must be the default, <code>frigate</code>.</li>
+    <li>No MQTT over TLS.</li>
+  </ul>
 
-  <p><em>Version 3 &mdash; Frigate NVR Controller for Control4</em></p>
+  <p><em>Community driver, MIT licensed. Not affiliated with or supported by Control4, Snap One
+  or the Frigate project. Help and bug reports:
+  <code>https://github.com/mattstein111/control4-frigate/issues</code></em></p>
 </body>
 </html>

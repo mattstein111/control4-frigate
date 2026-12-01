@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-01
+
+One auto-update fix and a documentation overhaul. Nothing changes in how cameras, events or notifications behave. Driver versions are **camera v49**, **NVR v54**.
+
+### Fixed
+
+- **A prerelease at the top of the release list hid the stable release beneath it from the `Release` channel (#34).** When the updater rejected a release (a prerelease on the `Release` channel, or a draft on either channel) it also skipped the next one in GitHub's list without examining it. With a beta published above a stable release, `Release`-channel installs saw no update, or were offered an older one. The same slip could make the `Beta` channel miss the release that followed a draft. Each release is now examined in turn. **This protects installs from v1.0.1 onward only:** drivers at v1.0.0 and earlier still contain the fault, so a prerelease published above the newest stable release still hides that stable release from them until they update.
+
+### Documentation
+
+- **The help pages shown in Composer Pro are rewritten for 1.0 (#42).** Both pages still described v0.7: the camera page listed the three audio events removed in 1.0 and omitted the package and car-alarm events, and the NVR page named actions and a property that no longer exist. They now match the shipped events, variables, properties and actions, and add network requirements, status values, push-notification setup and known limits. The corrected pages are inside the `.c4z` files, so they arrive with this release.
+
+- **README reorganised and corrected for dealers (#43).** Corrections: `Camera Online` / `Camera Offline` reflect the Frigate server rather than each camera; updating does not require deleting the NVR driver; cameras are not created at driver startup; navigators, not only the controller, must reach Frigate; port 1984 is used for sub-stream detection. New sections: a dealer quick start and homeowner checklist, Preparing Frigate (port 5000, go2rtc stream names), Push Notifications setup, Upgrading, a property and status reference, Known Limitations, and Support. The README no longer claims support for multiple Frigate servers (#45) or per-zone programming. Diagrams now show which device opens each connection, and add the install flow, notification-picture selection and the auto-update sequence.
+
 ## [1.0.0] - 2026-12-01
 
 The first stable release. Same code as v0.9.0-rc.2, renumbered. Driver versions are **camera v46**, **NVR v51**.
@@ -28,7 +42,7 @@ Every earlier version was a prerelease, so this is the first update installs on 
 
 - **Three audio history entries were recorded but never displayed in the Control4 app.** `handleAudio()` built its history type by capitalising only the first character, recording `Audio: Fire alarm` while the History agent registration said `Audio: Fire Alarm`. Control4's Navigator renders history only when the recorded type matches a registration exactly, so `fire_alarm`, `glass_breaking` and `car_horn` entries were stored and invisible. Event names, history types and registrations now all derive from one canonical table and cannot disagree.
 
-- **A camera could lose some of its history entries after restarting on its own (#30).** The NVR sends each camera its detection labels only when it adopts the camera or when you run **Discover Cameras** or **Sync Camera Names**. A camera driver that restarted by itself (a hot-reload, a controller reboot, or an auto-update) came back without them and registered only the standard set. Labels outside that set, such as `bicycle`, `truck` or Frigate+ `amazon` / `ups` / `fedex`, were still recorded but no longer appeared in the Control4 app. Each camera now remembers the labels it was last sent and restores them when it starts.
+- **A camera could lose some of its history entries after restarting on its own (#30).** The NVR sends each camera its detection labels only when it adopts the camera or when you run **Create / Relink Cameras** or **Synchronize Cameras with Frigate**. A camera driver that restarted by itself (a hot-reload, a controller reboot, or an auto-update) came back without them and registered only the standard set. Labels outside that set, such as `bicycle`, `truck` or Frigate+ `amazon` / `ups` / `fedex`, were still recorded but no longer appeared in the Control4 app. Each camera now remembers the labels it was last sent and restores them when it starts.
 
 ### Added
 
