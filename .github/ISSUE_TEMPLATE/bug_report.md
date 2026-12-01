@@ -6,14 +6,17 @@ labels: bug
 assignees: ""
 ---
 
-**Driver version:**
-<!-- e.g., 0.7.0-beta -->
+**Driver release:**
+<!-- The "Driver Release" property on the Frigate NVR driver, e.g. v1.0.0 -->
 
 **Control4 OS version:**
-<!-- e.g., 3.4.0 -->
+<!-- e.g., 3.4.3 -->
 
-**Frigate version:**
-<!-- e.g., 0.14.1 -->
+**Frigate version and install type:**
+<!-- e.g., 0.16.1, Docker / Home Assistant add-on / bare metal -->
+
+**Where the problem shows:**
+<!-- Composer Pro, touchscreen, on-screen navigator, Control4 app (iOS / Android), push notification -->
 
 **Description:**
 <!-- A clear description of the bug. -->
@@ -29,8 +32,13 @@ assignees: ""
 **Actual behavior:**
 <!-- What actually happened. -->
 
+**Status properties:**
+<!-- From the Frigate NVR driver: Frigate Status, MQTT Status, Managed Cameras, Unmatched Cameras.
+     From the affected camera: Camera Status. -->
+
 **Logs:**
-<!-- If applicable, paste relevant output from the Composer Pro Lua tab (set Log Mode to Print and Log Level to 4 - Debug). -->
+<!-- On the NVR driver and the affected camera, set Log Mode to Print and Log Level to 4 - Debug,
+     reproduce the problem, then paste the output of the Lua tab. Remove any passwords. -->
 
 ```
 Paste logs here
