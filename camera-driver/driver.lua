@@ -35,6 +35,16 @@ local PROP_LAST_MOTION = "Last Motion"
 local PROP_LOG_LEVEL   = "Log Level"
 local PROP_NOTIFY_FRESHNESS = "Notification Image Freshness (seconds)"
 
+-- History category switches. Frigate toggles frigate/<camera>/motion
+-- constantly, so recording every transition buries the object detections the
+-- history is there for; that one defaults off and the rest keep the previous
+-- behaviour.
+local PROP_HIST_OBJECTS = "Record Object Detections"
+local PROP_HIST_MOTION  = "Record Motion Events"
+local PROP_HIST_ZONES   = "Record Zone Events"
+local PROP_HIST_AUDIO   = "Record Audio Events"
+local PROP_HIST_STATUS  = "Record Camera Status"
+
 -- Log levels
 local LOG_FATAL   = 0
 local LOG_ERROR   = 1
@@ -309,12 +319,68 @@ local PERSIST_AUDIO_LABELS  = "frigate_audio_labels"
 --- documented but was observed to stop records being stored on OS 3.4.3
 --- (v0.8.14-beta regression), so it is attempted only as an enhancement and
 --- immediately falls back to the plain form if it does not return a UUID.
+-- Which switch gates a history type. Object types are generated per label
+-- (#28, #29) -- "Package Detected", "Bicycle Left" -- so anything that is not
+-- one of the fixed motion, zone, audio or status types is an object, and an
+-- unmapped label is gated with the rest of the objects.
+local HISTORY_FIXED_CATEGORY = {
+    ["Motion Detected"]    = "motion",
+    ["Motion Stopped"]     = "motion",
+    ["Zone Entered"]       = "zones",
+    ["Zone Exited"]        = "zones",
+    ["Loitering Detected"] = "zones",
+    ["Camera Online"]      = "status",
+    ["Camera Offline"]     = "status",
+    ["Detection Enabled"]  = "status",
+    ["Detection Disabled"] = "status",
+    ["Recording Enabled"]  = "status",
+    ["Recording Disabled"] = "status",
+}
+
+local function historyCategoryOf(eventType)
+    local fixed = HISTORY_FIXED_CATEGORY[eventType]
+    if fixed then return fixed end
+    if eventType:sub(1, 7) == "Audio: " then return "audio" end
+    return "objects"
+end
+
+local HISTORY_CATEGORY_PROP = {
+    objects = PROP_HIST_OBJECTS,
+    motion  = PROP_HIST_MOTION,
+    zones   = PROP_HIST_ZONES,
+    audio   = PROP_HIST_AUDIO,
+    status  = PROP_HIST_STATUS,
+}
+
+-- Default for a property Composer has not written yet. Only motion differs
+-- from the previous always-record behaviour.
+local HISTORY_CATEGORY_DEFAULT = {
+    objects = true, motion = false, zones = true, audio = true, status = true,
+}
+
+--- Whether this event type should be written to the history. The switches
+--- decide what is written, not what is registered, so turning one back on
+--- needs no re-registration.
+local function historyEnabled(eventType)
+    local category = historyCategoryOf(eventType)
+    local value = Properties[HISTORY_CATEGORY_PROP[category]]
+    if value == nil or value == "" then
+        return HISTORY_CATEGORY_DEFAULT[category]
+    end
+    return value == "Yes"
+end
+
 local function recordHistory(message, severity, eventType)
     severity = severity or "Info"
     if severity ~= "Info" and severity ~= "Warning" and severity ~= "Critical" then
         severity = "Info"
     end
     eventType = eventType or "Camera Event"
+
+    if not historyEnabled(eventType) then
+        log(LOG_DEBUG, "History suppressed by settings: " .. eventType)
+        return
+    end
 
     local function record(...)
         local ok, uuid = pcall(C4.RecordHistory, C4, ...)
