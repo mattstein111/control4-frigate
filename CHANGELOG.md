@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Documentation
+
+- **The help pages in Composer Pro now open with a link to the GitHub repository (#48)**, so anyone who loads the driver can find where it is maintained, its releases and its issue tracker.
+
 ## [1.0.1] - 2026-12-01
 
 One auto-update fix and a documentation overhaul. Nothing changes in how cameras, events or notifications behave. Driver versions are **camera v49**, **NVR v54**.
