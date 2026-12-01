@@ -10,6 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **The help pages shown in Composer Pro are rewritten for 1.0 (#42).** Both pages still described v0.7: the camera page listed the three audio events removed in 1.0 and omitted the package and car-alarm events, and the NVR page named actions and a property that no longer exist. They now match the shipped events, variables, properties and actions, and add network requirements, status values, push-notification setup and known limits. The corrected pages are inside the `.c4z` files, so they arrive with the next release.
 
+- **README reorganised and corrected for dealers (#43).** Corrections: `Camera Online` / `Camera Offline` reflect the Frigate server rather than each camera; updating does not require deleting the NVR driver; cameras are not created at driver startup; navigators, not only the controller, must reach Frigate; port 1984 is used for sub-stream detection. New sections: a dealer quick start and homeowner checklist, Preparing Frigate (port 5000, go2rtc stream names), Push Notifications setup, Upgrading, a property and status reference, Known Limitations, and Support. The README no longer claims support for multiple Frigate servers (#45) or per-zone programming. Diagrams now show which device opens each connection, and add the install flow, notification-picture selection and the auto-update sequence.
+
 ## [1.0.0] - 2026-12-01
 
 The first stable release. Same code as v0.9.0-rc.2, renumbered. Driver versions are **camera v46**, **NVR v51**.
