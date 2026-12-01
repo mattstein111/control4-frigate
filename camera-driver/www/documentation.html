@@ -200,16 +200,36 @@
     <tr><td>Review Summary Wait (seconds)</td><td>45</td><td>How long to wait for a GenAI summary after an incident ends. Set to <code>Off</code> if Frigate has no GenAI review summaries.</td></tr>
     <tr><td>Attach Detection Images</td><td>Yes</td><td>Attach the snapshot to incident entries.</td></tr>
     <tr><td>Record GenAI Object Descriptions</td><td>No</td><td>An extra entry for each GenAI object description. Off because one delivery would otherwise appear as several rows.</td></tr>
-    <tr><td>Record Object Detections</td><td>Yes</td><td>An entry each time an object appears or leaves.</td></tr>
+    <tr><td>Record Object Detections</td><td>No</td><td>An entry each time an object appears or leaves. Off because the incident entry already covers it; these go to the Timeline instead.</td></tr>
     <tr><td>Record Motion Events</td><td>No</td><td>Motion Detected and Motion Stopped. Off because Frigate reports every change.</td></tr>
-    <tr><td>Record Zone Events</td><td>Yes</td><td>Zone entered and exited, and loitering.</td></tr>
+    <tr><td>Record Zone Events</td><td>No</td><td>Zone entered and exited, and loitering. Off for the same reason.</td></tr>
     <tr><td>Record Audio Events</td><td>Yes</td><td>Each audio detection.</td></tr>
     <tr><td>Record Camera Status</td><td>Yes</td><td>Camera online and offline, detection and recording switched on and off.</td></tr>
   </table>
-  <p>Switching a category off only skips its history entry. Its events still fire for programming.</p>
+  <p>Switching a category off only skips its history entry. Its events still fire for programming,
+  and the Timeline has its own settings. Set a category to <code>Yes</code> to get its entries back.</p>
   <div class="note">
     Pictures need the History agent. Where it is missing, entries are still written, as text. The
     driver keeps the last 20 pictures per camera on the controller and reuses the files.
+  </div>
+
+  <h2 id="timeline">Timeline</h2>
+  <p>The Control4 app's Timeline is a separate view from history: a scrubbable strip of what happened
+  when. Each Frigate review item becomes one Timeline entry, titled with its GenAI summary or object
+  list and placed at the time the incident started. <strong>Review Severity</strong> applies here
+  too. Timeline entries are text; the picture is on the matching history entry.</p>
+  <table>
+    <tr><th>Property</th><th>Default</th><th>Description</th></tr>
+    <tr><td>Timeline Reporting</td><td>Yes</td><td>Send review incidents to the Timeline.</td></tr>
+    <tr><td>Timeline Object Detections</td><td>Yes</td><td>Also add an entry each time an object arrives. Departures are not reported.</td></tr>
+    <tr><td>Timeline Status</td><td><em>read-only</em></td><td>Whether the Timeline agent was found and accepted the last entry, or what is wrong.</td></tr>
+  </table>
+  <p>A new install's Timeline can be filled from recent incidents with the NVR driver's
+  <strong>Send Recent Reviews to Timeline</strong> action. Replayed incidents go to the Timeline
+  only, since history entries cannot be back-dated.</p>
+  <div class="note">
+    This needs the <strong>Timeline</strong> agent in the project. Without it nothing is sent, and
+    Timeline Status says so.
   </div>
 
   <h2>Push notifications</h2>

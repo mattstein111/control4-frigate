@@ -60,6 +60,11 @@ function C4:XmlEscapeString(s) return s end
 function C4:ErrorLog(msg) end
 function C4:AddDynamicBinding() end
 function C4:SendToProxy() end
+-- Timeline agent. `timelineAgentId` nil models a system where the agent was
+-- never installed, which is the common case and must stay a silent no-op.
+timelineAgentId   = nil
+timelinePayloads  = {}
+timelineReply     = "<success>true</success>"
 sentToDevice      = {}
 
 function C4:GetDevicesByC4iName(name)
@@ -67,10 +72,26 @@ function C4:GetDevicesByC4iName(name)
         if not historyAgentDeviceId then return {} end
         return { [historyAgentDeviceId] = "History" }
     end
+    if name == "agent-timeline.c4z" then
+        if not timelineAgentId then return {} end
+        return { [timelineAgentId] = "Timeline" }
+    end
+    if name == "frigate-camera.c4z" then
+        return { [1586] = "Frigate Camera" }   -- matches GetDeviceID()
+    end
     return {}
 end
+-- Records the plaintext so a test can assert on the payload the driver built,
+-- and returns something that is clearly not the plaintext.
+lastBase64Plain = nil
+function C4:Base64Encode(str) lastBase64Plain = str; return "B64(" .. #str .. ")" end
+function C4:GetDeviceDisplayName(id) return "Back Yard" end
 function C4:SendToDevice(id, cmd, params)
     sentToDevice[#sentToDevice + 1] = { id = id, cmd = cmd, params = params }
+    if cmd == "SetPastEvent" then
+        timelinePayloads[#timelinePayloads + 1] = lastBase64Plain
+        return timelineReply
+    end
     if cmd == "SET_METADATA_ON_RECORD" then
         agentMetadata[#agentMetadata + 1] = params
     end
@@ -492,18 +513,12 @@ check("motion is recorded once switched on",
 ExecuteCommand("FRIGATE_MOTION", { active = false })
 Properties["Record Motion Events"] = nil
 
--- Object detections and zone events keep recording by default, so nothing
--- disappears on upgrade.
+-- Object detections and zone events default off: a review incident already
+-- covers them in the history, and the transitions reach the Timeline.
 history = {}
 ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 1, event_type = "new" })
-check("object detections record by default",
-      historyTypes()["Person"] == true, #history)
-ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 0, event_type = "end" })
-
-Properties["Record Object Detections"] = "No"
-history = {}
-ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 1, event_type = "new" })
-check("object detections can be switched off", #history == 0, #history)
+check("object detections do not reach the history by default",
+      #history == 0, #history)
 ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 0, event_type = "end" })
 
 Properties["Record Object Detections"] = "Yes"
@@ -529,12 +544,13 @@ Properties["Record Object Detections"] = nil
 
 history = {}
 ExecuteCommand("FRIGATE_ZONE", { zone = "driveway", object_type = "person", count = 1 })
-check("zone events record by default", historyTypes()["Person"] == true, #history)
+check("zone events do not reach the history by default", #history == 0, #history)
 
-Properties["Record Zone Events"] = "No"
+Properties["Record Zone Events"] = "Yes"
 history = {}
 ExecuteCommand("FRIGATE_ZONE", { zone = "driveway", object_type = "person", count = 0 })
-check("zone events can be switched off", #history == 0, #history)
+check("zone events record once switched on",
+      historyTypes()["Person"] == true, #history)
 Properties["Record Zone Events"] = nil
 
 -- Audio and camera status are discrete and rare, so they stay on.
@@ -584,9 +600,185 @@ function review(t)
         title = t.title or "", summary = t.summary or "",
         threat_level = t.threat_level or 0,
         detections = t.detections or "",
+        replay = t.replay or "false",
     }
     ExecuteCommand("FRIGATE_REVIEW", p)
 end
+
+------------------------------------------------------------------------
+-- Timeline agent reporting
+------------------------------------------------------------------------
+-- No agent installed: the common case, and it must stay silent.
+timelineAgentId, timelinePayloads = nil, {}
+history = {}
+Properties["Record Object Detections"] = "Yes"
+local okNoAgent = pcall(ExecuteCommand, "FRIGATE_DETECTION",
+    { object_type = "person", count = 1, event_type = "new" })
+Properties["Record Object Detections"] = nil
+check("a missing Timeline agent does not raise", okNoAgent)
+check("a missing Timeline agent sends nothing", #timelinePayloads == 0, #timelinePayloads)
+check("a missing Timeline agent still records history", #history > 0, #history)
+check("status says the agent is not installed",
+      (props["Timeline Status"] or ""):find("no Timeline agent") ~= nil,
+      props["Timeline Status"])
+
+-- Agent present.
+timelineAgentId, timelinePayloads = 4242, {}
+OnDriverLateInit()
+check("the driver schedules a second look for the agent", #timerCallbacks > 0)
+runTimers()                          -- the agent came up after the driver did
+check("the retry finds an agent that appeared late",
+      (props["Timeline Status"] or ""):find("agent 4242") ~= nil,
+      props["Timeline Status"])
+
+-- The split: object detections clutter the history but suit the Timeline,
+-- so by default they reach one and not the other.
+timelinePayloads, history = {}, {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 1, event_type = "new" })
+check("an object detection reaches the Timeline, not the history",
+      #history == 0 and #timelinePayloads == 1,
+      ("history=%d timeline=%d"):format(#history, #timelinePayloads))
+check("the Timeline entry names the object",
+      (timelinePayloads[1] or ""):find('"displayName":"Person detected"') ~= nil,
+      timelinePayloads[1])
+
+-- Arrivals only: "Person left" on a timeline says nothing.
+timelinePayloads = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 0, event_type = "end" })
+check("a departure is not put on the Timeline", #timelinePayloads == 0,
+      #timelinePayloads)
+
+-- It has its own switch, independent of the history switches.
+Properties["Timeline Object Detections"] = "No"
+timelinePayloads = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "car", count = 1, event_type = "new" })
+check("Timeline object detections can be switched off alone",
+      #timelinePayloads == 0, #timelinePayloads)
+Properties["Timeline Object Detections"] = nil
+
+-- Turning them on in the history must not remove them from the Timeline.
+Properties["Record Object Detections"] = "Yes"
+timelinePayloads, history = {}, {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "dog", count = 1, event_type = "new" })
+check("the two destinations are independent",
+      #history == 1 and #timelinePayloads == 1,
+      ("history=%d timeline=%d"):format(#history, #timelinePayloads))
+Properties["Record Object Detections"] = nil
+
+------------------------------------------------------------------------
+-- Review segments drive the Timeline
+------------------------------------------------------------------------
+-- An ended review is held for its summary rather than reported at once.
+Properties["Review Summary Wait (seconds)"] = "45"
+timelinePayloads, timerCallbacks = {}, {}
+review({ id = "rev-hold" })
+check("an ended review is not reported immediately", #timelinePayloads == 0)
+check("it is held on a timer", #timerCallbacks > 0)
+
+-- The summary arrives before the wait expires: its title is what gets used.
+review({ id = "rev-hold", review_type = "genai", title = "Person taking out trash" })
+check("the summary is reported as soon as it lands", #timelinePayloads == 1,
+      #timelinePayloads)
+check("the GenAI title is the Timeline label",
+      (timelinePayloads[1] or ""):find('"displayName":"Person taking out trash"') ~= nil,
+      timelinePayloads[1])
+check("the entry is stamped with the review's own start time, not now",
+      (timelinePayloads[1] or ""):find('"timestamp":1755012345') ~= nil,
+      timelinePayloads[1])
+
+-- The held timer still fires afterwards; it must not report a second time.
+runTimers()
+check("the expired hold does not double-report", #timelinePayloads == 1,
+      #timelinePayloads)
+
+-- A repeat of the same review id is ignored.
+review({ id = "rev-hold", review_type = "genai", title = "Person taking out trash" })
+check("a repeated review id is reported once", #timelinePayloads == 1,
+      #timelinePayloads)
+
+-- No summary arrives: the object list is the label.
+timelinePayloads, timerCallbacks = {}, {}
+review({ id = "rev-nogenai", objects = "person, car" })
+runTimers()
+check("without a summary the object list is used", #timelinePayloads == 1,
+      #timelinePayloads)
+check("the object list is the Timeline label, tidied",
+      (timelinePayloads[1] or ""):find('"displayName":"Person, Car"') ~= nil,
+      timelinePayloads[1])
+
+-- A recognised face is worth naming.
+timelinePayloads, timerCallbacks = {}, {}
+review({ id = "rev-sub", objects = "person", sub_labels = "Joe" })
+runTimers()
+check("a sub label is named alongside the object",
+      (timelinePayloads[1] or ""):find('"displayName":"Joe %(Person%)"') ~= nil,
+      timelinePayloads[1])
+
+-- Detections are below the bar by default.
+timelinePayloads, timerCallbacks = {}, {}
+review({ id = "rev-det", severity = "detection" })
+runTimers()
+check("a review detection is skipped under 'Alerts only'",
+      #timelinePayloads == 0, #timelinePayloads)
+
+Properties["Review Severity"] = "Alerts and detections"
+timelinePayloads, timerCallbacks = {}, {}
+review({ id = "rev-det2", severity = "detection" })
+runTimers()
+check("a review detection is reported when both are wanted",
+      #timelinePayloads == 1, #timelinePayloads)
+Properties["Review Severity"] = nil
+
+-- Wait Off reports the moment the review ends.
+Properties["Review Summary Wait (seconds)"] = "Off"
+timelinePayloads, timerCallbacks = {}, {}
+review({ id = "rev-nowait" })
+check("wait Off reports without holding", #timelinePayloads == 1, #timelinePayloads)
+Properties["Review Summary Wait (seconds)"] = "45"
+
+-- A review with no id cannot be deduplicated, so it is dropped.
+timelinePayloads, timerCallbacks = {}, {}
+local okNoId = pcall(ExecuteCommand, "FRIGATE_REVIEW", { severity = "alert" })
+check("a review without an id is dropped rather than raising", okNoId)
+check("a review without an id reports nothing", #timelinePayloads == 0)
+
+-- Its own master switch still wins.
+Properties["Timeline Reporting"] = "No"
+timelinePayloads, timerCallbacks = {}, {}
+review({ id = "rev-off", review_type = "genai", title = "Someone at the door" })
+check("Timeline Reporting = No suppresses review reporting",
+      #timelinePayloads == 0, #timelinePayloads)
+OnPropertyChanged("Timeline Reporting")
+check("status reflects being switched off",
+      props["Timeline Status"] == "Disabled", props["Timeline Status"])
+Properties["Timeline Reporting"] = nil
+OnPropertyChanged("Timeline Reporting")
+
+-- A rejecting agent is reported, not swallowed.
+timelineReply, timelinePayloads, timerCallbacks = "<success>false</success>", {}, {}
+review({ id = "rev-reject", review_type = "genai", title = "Car in driveway" })
+check("a rejected event is surfaced in the status",
+      (props["Timeline Status"] or ""):find("rejected") ~= nil,
+      props["Timeline Status"])
+timelineReply = "<success>true</success>"
+
+-- The set of reported ids is bounded: a driver runs for months.
+Properties["Review Summary Wait (seconds)"] = "Off"
+timelinePayloads = {}
+for i = 1, 500 do
+    review({ id = "bulk-" .. i, review_type = "genai", title = "Event " .. i })
+end
+check("every distinct review was reported", #timelinePayloads == 500,
+      #timelinePayloads)
+local seenSize = 0
+for _ in pairs(reviewSeenForTest()) do seenSize = seenSize + 1 end
+check("the reported-id set stays bounded", seenSize <= 200, seenSize)
+-- Trimming must not forget an id recent enough to still see a duplicate.
+timelinePayloads = {}
+review({ id = "bulk-500", review_type = "genai", title = "Event 500" })
+check("a recent id is still deduplicated after trimming",
+      #timelinePayloads == 0, #timelinePayloads)
+Properties["Review Summary Wait (seconds)"] = "45"
 
 ------------------------------------------------------------------------
 -- Detection images
@@ -867,6 +1059,34 @@ Properties["Record Object Detections"] = nil
 Properties["Review Summary Wait (seconds)"] = "45"
 
 ------------------------------------------------------------------------
+-- A replayed review fills the Timeline, not the history
+------------------------------------------------------------------------
+-- RECORD_HISTORICAL_EVENT takes no timestamp, so a history entry for an
+-- incident from two days ago would be stamped now. SetPastEvent does take
+-- one, so the Timeline places it correctly.
+historyAgentDeviceId = 777
+Properties["Review Summary Wait (seconds)"] = "Off"
+timelinePayloads, history, agentRecords = {}, {}, {}
+review({ id = "replay-1", review_type = "genai", title = "Person at the door",
+         start_time = 1755000000, detections = "ev1", replay = "true" })
+check("a replayed review reaches the Timeline", #timelinePayloads == 1,
+      #timelinePayloads)
+check("it keeps its original timestamp",
+      (timelinePayloads[1] or ""):find('"timestamp":1755000000') ~= nil,
+      timelinePayloads[1])
+check("it writes no history entry, which would be stamped now",
+      #history == 0 and #agentRecords == 0, #history + #agentRecords)
+
+-- A live one still does both.
+timelinePayloads, history, agentRecords = {}, {}, {}
+review({ id = "live-1", review_type = "genai", title = "Person at the door",
+         start_time = 1755000001, detections = "ev2" })
+check("a live review reaches both the Timeline and the history",
+      #timelinePayloads == 1 and #agentRecords == 1,
+      ("timeline=%d history=%d"):format(#timelinePayloads, #agentRecords))
+Properties["Review Summary Wait (seconds)"] = "45"
+
+------------------------------------------------------------------------
 -- GenAI object descriptions
 ------------------------------------------------------------------------
 historyAgentDeviceId = 777
@@ -879,7 +1099,7 @@ check("descriptions stay out of the history by default",
       #history == 0 and #agentRecords == 0, #history + #agentRecords)
 
 Properties["Record GenAI Object Descriptions"] = "Yes"
-history, agentRecords, agentMetadata, urlGetCalls = {}, {}, {}, {}
+history, agentRecords, agentMetadata, urlGetCalls, timelinePayloads = {}, {}, {}, {}, {}
 ExecuteCommand("FRIGATE_OBJECT_DESCRIPTION",
     { id = "1755012345.1-abc", description = "A delivery driver leaves a parcel by the door." })
 check("an object description is recorded through the agent",
@@ -895,6 +1115,8 @@ check("the description is typed as a registered type",
       (agentRecords[1] or {}).params.TYPE == "Person"
       and registeredTypes["Person"] == true,
       (agentRecords[1] or {}).params.TYPE)
+check("a description does not also create a Timeline entry",
+      #timelinePayloads == 0, #timelinePayloads)
 
 history, agentRecords = {}, {}
 ExecuteCommand("FRIGATE_OBJECT_DESCRIPTION", { id = "x", description = "" })
@@ -1067,6 +1289,7 @@ local okLifecycle, errLifecycle = pcall(function()
     runTimers()
     OnPropertyChanged("Frigate Host")
     OnPropertyChanged("Camera Name")
+    OnPropertyChanged("Timeline Reporting")
     OnDriverDestroyed()
 end)
 check("the lifecycle entry points survive", okLifecycle, errLifecycle)

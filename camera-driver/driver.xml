@@ -161,6 +161,17 @@
         </items>
       </property>
       <property>
+        <name>Timeline Reporting</name>
+        <type>LIST</type>
+        <default>Yes</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Report Frigate review items to the Control4 Timeline agent, which Navigator shows as its own scrubbing view. One entry per incident, titled from the GenAI review summary when one is configured. Has no effect on systems where the Timeline agent is not installed.</description>
+      </property>
+      <property>
         <name>Review Severity</name>
         <type>LIST</type>
         <default>Alerts only</default>
@@ -169,7 +180,18 @@
           <item>Alerts only</item>
           <item>Alerts and detections</item>
         </items>
-        <description>Which Frigate review severities become History entries. Alerts only keeps it to what Frigate considers worth looking at.</description>
+        <description>Which Frigate review severities become History and Timeline entries. Alerts only keeps it to what Frigate considers worth looking at.</description>
+      </property>
+      <property>
+        <name>Timeline Object Detections</name>
+        <type>LIST</type>
+        <default>Yes</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Also report individual object detections to the Timeline, alongside the review incidents. The Timeline tolerates this granularity where the History does not. Arrivals only — a "left" entry on a timeline says nothing.</description>
       </property>
       <property>
         <name>Review Summary Wait (seconds)</name>
@@ -183,7 +205,14 @@
           <item>45</item>
           <item>90</item>
         </items>
-        <description>How long to wait after a review ends for its GenAI summary before falling back to the detected object list. A History entry is written once and stamped when it is written, so it appears up to this long after the incident ends. Set to Off if GenAI review summaries are not configured.</description>
+        <description>How long to wait after a review ends for its GenAI summary before falling back to the detected object list. A History entry is written once and stamped when it is written, so it appears up to this long after the incident ends; the Timeline entry is stamped with the review's own start time, so waiting does not move it. Set to Off if GenAI review summaries are not configured.</description>
+      </property>
+      <property>
+        <name>Timeline Status</name>
+        <type>STRING</type>
+        <default>Starting</default>
+        <readonly>true</readonly>
+        <description>Whether Timeline reporting is actually working.</description>
       </property>
       <property>
         <name>Attach Detection Images</name>
@@ -221,13 +250,13 @@
       <property>
         <name>Record Object Detections</name>
         <type>LIST</type>
-        <default>Yes</default>
+        <default>No</default>
         <readonly>false</readonly>
         <items>
           <item>Yes</item>
           <item>No</item>
         </items>
-        <description>Write object detections to History: person, car, dog, cat, package and any other label Frigate is configured to track. These fire on every count transition, so one incident becomes several rows beside the review entry that already describes it; turn this off if the review entries are enough. GenAI object descriptions have their own switch.</description>
+        <description>Write object detections to History: person, car, dog, cat, package and any other label Frigate is configured to track. Off by default: these fire on every count transition, so one incident becomes several rows and buries the review entry that already describes it. They reach the Timeline instead. GenAI object descriptions have their own switch.</description>
       </property>
       <property>
         <name>Record Motion Events</name>
@@ -243,13 +272,13 @@
       <property>
         <name>Record Zone Events</name>
         <type>LIST</type>
-        <default>Yes</default>
+        <default>No</default>
         <readonly>false</readonly>
         <items>
           <item>Yes</item>
           <item>No</item>
         </items>
-        <description>Write zone entry, exit and loitering events to History. The zones involved are also named in the review entry.</description>
+        <description>Write zone entry, exit and loitering events to History. Off by default for the same reason as object detections; the zones involved are already named in the review entry.</description>
       </property>
       <property>
         <name>Record Audio Events</name>
