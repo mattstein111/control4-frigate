@@ -27,7 +27,19 @@ function C4:GetDeviceID() return 1000 end
 function C4:ErrorLog(msg) end
 function C4:AddTimer() return 0 end
 function C4:KillTimer() end
-function C4:urlGet() return 0 end
+urlGetResponses = {}      -- url substring -> body
+urlGetCalls     = {}
+function C4:urlGet(url, headers, verifySsl, callback)
+    urlGetCalls[#urlGetCalls + 1] = url
+    for frag, body in pairs(urlGetResponses) do
+        if url:find(frag, 1, true) then
+            if callback then callback(1, body, 200, {}, nil) end
+            return 1
+        end
+    end
+    if callback then callback(1, "", 404, {}, "not found") end
+    return 1
+end
 function C4:GetDriverConfigInfo() return "" end
 function C4:AddDevice() return 0 end
 function C4:RenameDevice() end
@@ -201,7 +213,12 @@ end
 
 local topics = buildSubscriptionTopics({"person","package"}, {"bark","glass"})
 check("subscribes to object counts", has(topics, "frigate/+/person") and has(topics, "frigate/+/package"))
-check("subscribes to zone counts", has(topics, "frigate/+/+/person") and has(topics, "frigate/+/+/package"))
+-- Zone counts arrive on frigate/<zone>/<object>, already covered by
+-- frigate/+/<object>. frigate/<camera>/<zone>/<object> does not exist.
+check("does not subscribe to the nonexistent zone topic",
+      not has(topics, "frigate/+/+/person") and not has(topics, "frigate/+/+/package"))
+check("subscribes to review segments", has(topics, "frigate/reviews"))
+check("subscribes to GenAI object descriptions", has(topics, "frigate/tracked_object_update"))
 check("subscribes to audio labels", has(topics, "frigate/+/audio/bark") and has(topics, "frigate/+/audio/glass"))
 check("still subscribes to frigate/events", has(topics, "frigate/events"))
 check("still subscribes to motion", has(topics, "frigate/+/motion"))
@@ -304,8 +321,8 @@ setResolvedLabels({"person", "car", "bicycle"}, {"bark"})
 check("resolving a changed label set re-subscribes", #mqttSubscribeCalls > 0, #mqttSubscribeCalls)
 check("re-subscription includes the new label's object-count topic",
       has(mqttSubscribeCalls, "frigate/+/bicycle"))
-check("re-subscription includes the new label's zone-count topic",
-      has(mqttSubscribeCalls, "frigate/+/+/bicycle"))
+check("re-subscription adds no nonexistent zone topic for the new label",
+      not has(mqttSubscribeCalls, "frigate/+/+/bicycle"))
 
 ------------------------------------------------------------------------
 -- Per-camera label forwarding (#28, #29)
@@ -334,6 +351,293 @@ check("unknown camera still receives config", cfg2 ~= nil)
 check("unknown camera gets empty label lists",
       cfg2 and cfg2.params.object_labels == "" and cfg2.params.audio_labels == "",
       cfg2 and cfg2.params.object_labels)
+
+------------------------------------------------------------------------
+-- frigate/reviews
+------------------------------------------------------------------------
+-- A review segment that has just ended, before any GenAI summary exists.
+sent = {}
+local okEnd = pcall(handleReviewJSON, [[
+{"type":"end",
+ "before":{"id":"1755012345.1-rev","camera":"bbq","severity":"alert",
+           "start_time":1755012345.5,"end_time":null,
+           "data":{"objects":["person"],"sub_labels":[],"zones":["driveway"],
+                   "detections":["1755012345.1-abc"]}},
+ "after":{"id":"1755012345.1-rev","camera":"bbq","severity":"alert",
+          "start_time":1755012345.5,"end_time":1755012399.0,
+          "data":{"objects":["person","car"],"sub_labels":["Joe"],
+                  "zones":["driveway","street"],
+                  "detections":["1755012345.1-abc"]}}}
+]])
+check("handleReviewJSON does not raise", okEnd, err)
+local rev = findSent("FRIGATE_REVIEW")
+check("sends FRIGATE_REVIEW", rev ~= nil)
+check("routed to the camera's device id", rev and rev.deviceId == 1586,
+      rev and rev.deviceId)
+check("forwards the review id",
+      rev and rev.params.id == "1755012345.1-rev", rev and rev.params.id)
+check("forwards the message type", rev and rev.params.review_type == "end")
+check("forwards the severity", rev and rev.params.severity == "alert")
+-- Fields must come from `after`, not the first match inside `before`.
+check("objects come from after, not before",
+      rev and rev.params.objects == "person, car", rev and rev.params.objects)
+check("sub labels come from after",
+      rev and rev.params.sub_labels == "Joe", rev and rev.params.sub_labels)
+check("zones come from after",
+      rev and rev.params.zones == "driveway, street", rev and rev.params.zones)
+check("start time is forwarded as a number",
+      rev and rev.params.start_time == 1755012345.5, rev and rev.params.start_time)
+check("no summary yet", rev and rev.params.title == "", rev and rev.params.title)
+
+-- The GenAI summary, published separately once it has been generated.
+sent = {}
+pcall(handleReviewJSON, [[
+{"type":"genai",
+ "before":{"id":"1755012345.1-rev","camera":"bbq","severity":"alert",
+           "start_time":1755012345.5,
+           "data":{"objects":["person"],"sub_labels":[],"zones":[]}},
+ "after":{"id":"1755012345.1-rev","camera":"bbq","severity":"alert",
+          "start_time":1755012345.5,
+          "data":{"objects":["person"],"sub_labels":[],"zones":[],
+                  "metadata":{"title":"Person taking out trash",
+                              "scene":"A person walks from the side gate...",
+                              "shortSummary":"Someone took the bins out.",
+                              "confidence":0.92,"other_concerns":[],
+                              "potential_threat_level":0}}}}
+]])
+local gen = findSent("FRIGATE_REVIEW")
+check("the genai message is forwarded", gen ~= nil)
+check("message type is genai", gen and gen.params.review_type == "genai")
+check("the title is extracted from data.metadata",
+      gen and gen.params.title == "Person taking out trash", gen and gen.params.title)
+check("the short summary is extracted",
+      gen and gen.params.summary == "Someone took the bins out.", gen and gen.params.summary)
+check("the threat level is extracted",
+      gen and gen.params.threat_level == 0, gen and gen.params.threat_level)
+
+-- A raised threat level must survive, not be read as the default.
+sent = {}
+pcall(handleReviewJSON, [[
+{"type":"genai","before":{},
+ "after":{"id":"r2","camera":"bbq","severity":"alert","start_time":1,
+          "data":{"objects":["person"],
+                  "metadata":{"title":"Someone trying door handles",
+                              "shortSummary":"A person tried several doors.",
+                              "potential_threat_level":2}}}}
+]])
+local threat = findSent("FRIGATE_REVIEW")
+check("a raised threat level is forwarded",
+      threat and threat.params.threat_level == 2, threat and threat.params.threat_level)
+
+-- Interim messages are noise: one incident should not produce several entries.
+sent = {}
+pcall(handleReviewJSON, [[
+{"type":"new","before":{},"after":{"id":"r3","camera":"bbq","severity":"alert",
+ "start_time":1,"data":{"objects":["person"]}}}
+]])
+check("a 'new' review is not forwarded", findSent("FRIGATE_REVIEW") == nil)
+sent = {}
+pcall(handleReviewJSON, [[
+{"type":"update","before":{},"after":{"id":"r3","camera":"bbq","severity":"alert",
+ "start_time":1,"data":{"objects":["person"]}}}
+]])
+check("an 'update' review is not forwarded", findSent("FRIGATE_REVIEW") == nil)
+
+sent = {}
+check("a review with no camera does not raise",
+      pcall(handleReviewJSON, [[{"type":"end","after":{"id":"r4","severity":"alert"}}]]))
+check("a review with no camera is dropped", findSent("FRIGATE_REVIEW") == nil)
+check("an empty review payload does not raise", pcall(handleReviewJSON, ""))
+
+------------------------------------------------------------------------
+-- frigate/tracked_object_update
+------------------------------------------------------------------------
+sent = {}
+local okDesc = pcall(handleObjectDescription,
+  [[{"type":"description","id":"1755012345.1-abc","camera":"bbq",
+     "description":"A delivery driver leaves a parcel by the door."}]])
+check("handleObjectDescription does not raise", okDesc)
+local desc = findSent("FRIGATE_OBJECT_DESCRIPTION")
+check("sends FRIGATE_OBJECT_DESCRIPTION", desc ~= nil)
+check("routed to the camera's device id", desc and desc.deviceId == 1586)
+check("forwards the description text",
+      desc and desc.params.description == "A delivery driver leaves a parcel by the door.",
+      desc and desc.params.description)
+check("forwards the tracked object id",
+      desc and desc.params.id == "1755012345.1-abc", desc and desc.params.id)
+
+-- tracked_object_update carries other types too; only descriptions matter here.
+sent = {}
+pcall(handleObjectDescription,
+  [[{"type":"end","id":"1755012345.1-abc","camera":"bbq"}]])
+check("a non-description update is ignored",
+      findSent("FRIGATE_OBJECT_DESCRIPTION") == nil)
+sent = {}
+pcall(handleObjectDescription,
+  [[{"type":"description","id":"x","camera":"bbq","description":""}]])
+check("an empty description is ignored",
+      findSent("FRIGATE_OBJECT_DESCRIPTION") == nil)
+
+------------------------------------------------------------------------
+-- Zone topics are not cameras
+------------------------------------------------------------------------
+-- Frigate publishes zone counts on frigate/<zone>/<object>, the same shape
+-- as frigate/<camera>/<object>. Without the configured zone names, every
+-- zone looked like a camera that did not exist.
+local CONFIG = [[
+{"mqtt":{"host":"192.168.1.50","port":1883},
+ "cameras":{
+   "bbq":{"ffmpeg":{"inputs":[{"path":"rtsp://x","roles":["detect"]}]},
+          "detect":{"width":1280,"height":720},
+          "zones":{"valid_area":{"coordinates":"0,0,1,1"},
+                   "valid_area_bottom":{"coordinates":"0,0,1,1"}}},
+   "driveway":{"ffmpeg":{"inputs":[]},
+               "zones":{"street":{"coordinates":"0,0,1,1"}}},
+   "nozones":{"ffmpeg":{"inputs":[]}}}}
+]]
+buildZoneMap(CONFIG, { "bbq", "driveway", "nozones" })
+check("a camera's zones are mapped to it",
+      zoneToCamera["valid_area"] == "bbq"
+      and zoneToCamera["valid_area_bottom"] == "bbq",
+      tostring(zoneToCamera["valid_area"]))
+check("each camera's zones map to that camera",
+      zoneToCamera["street"] == "driveway", tostring(zoneToCamera["street"]))
+check("a camera with no zones adds none", zoneToCamera["nozones"] == nil)
+check("camera names are not treated as zones", zoneToCamera["bbq"] == nil)
+-- The walker must skip into zones only, not pick up sibling config keys.
+check("sibling config keys are not mistaken for zones",
+      zoneToCamera["ffmpeg"] == nil and zoneToCamera["detect"] == nil
+      and zoneToCamera["coordinates"] == nil,
+      tostring(zoneToCamera["detect"]))
+
+-- The live symptom: a zone count arriving as if it were a camera.
+sent = {}
+onMQTTMessageForTest("frigate/valid_area/person", "1")
+local z = findSent("FRIGATE_ZONE")
+check("a zone count is routed as a zone event", z ~= nil)
+check("it goes to the camera that owns the zone",
+      z and z.deviceId == 1586, z and z.deviceId)
+check("the zone name is forwarded", z and z.params.zone == "valid_area",
+      z and z.params.zone)
+check("the object type is forwarded", z and z.params.object_type == "person",
+      z and z.params.object_type)
+check("the count is forwarded as a number", z and z.params.count == 1,
+      z and z.params.count)
+check("a zone is never reported as an unmatched camera",
+      findSent("FRIGATE_DETECTION") == nil)
+
+-- Zero means the zone cleared, which the camera driver reads as an exit.
+sent = {}
+onMQTTMessageForTest("frigate/valid_area/person", "0")
+local zc = findSent("FRIGATE_ZONE")
+check("a cleared zone is forwarded with count 0",
+      zc and zc.params.count == 0, zc and zc.params.count)
+
+-- Zone objects follow the same config-resolved label set as camera objects
+-- (#28, #29): a package in a front-door zone is routed, an untracked label
+-- is not.
+local savedObj, savedAud = RESOLVED_OBJECT_LABELS, RESOLVED_AUDIO_LABELS
+RESOLVED_OBJECT_LABELS = { "package", "person" }
+sent = {}
+onMQTTMessageForTest("frigate/valid_area/package", "1")
+check("a zone count for a configured label is routed",
+      findSent("FRIGATE_ZONE") ~= nil)
+sent = {}
+onMQTTMessageForTest("frigate/valid_area/bicycle", "1")
+check("a zone count for an untracked label is not",
+      findSent("FRIGATE_ZONE") == nil)
+check("and is not mistaken for a camera either",
+      findSent("FRIGATE_DETECTION") == nil)
+RESOLVED_OBJECT_LABELS, RESOLVED_AUDIO_LABELS = savedObj, savedAud
+
+-- A real camera must still be routed as a camera.
+sent = {}
+onMQTTMessageForTest("frigate/bbq/person", "1")
+check("a camera count is still a detection", findSent("FRIGATE_DETECTION") ~= nil)
+check("a camera count is not a zone event", findSent("FRIGATE_ZONE") == nil)
+
+-- Other zone sub-topics must not fall through and look like a camera.
+sent = {}
+onMQTTMessageForTest("frigate/valid_area/person/active", "1")
+check("a zone's /active topic is swallowed, not mistaken for a camera",
+      #sent == 0, #sent)
+
+-- MQTT connects before the config fetch returns and Frigate's zone counts are
+-- retained, so a zone is usually recorded as an unmatched camera first.
+-- Nothing else would ever clear it: unmatched entries are only cleared when a
+-- name resolves to a camera device, which a zone never does.
+zoneToCamera = {}
+sent = {}
+onMQTTMessageForTest("frigate/valid_area/person", "1")
+check("before the config arrives, a zone is recorded as unmatched",
+      unmatchedForTest()["valid_area"] == true)
+buildZoneMap(CONFIG, { "bbq", "driveway", "nozones" })
+check("learning the zones clears them from the unmatched list",
+      unmatchedForTest()["valid_area"] == nil
+      and unmatchedForTest()["valid_area_bottom"] == nil)
+check("a genuinely unknown name is left in the unmatched list",
+      (function()
+          zoneToCamera = {}
+          sent = {}
+          onMQTTMessageForTest("frigate/not_a_camera/person", "1")
+          buildZoneMap(CONFIG, { "bbq", "driveway", "nozones" })
+          return unmatchedForTest()["not_a_camera"] == true
+      end)())
+
+-- An unknown name is still an unmatched camera, which is the real warning.
+sent = {}
+onMQTTMessageForTest("frigate/not_a_thing/person", "1")
+check("an unknown name is still treated as a camera",
+      findSent("FRIGATE_ZONE") == nil)
+
+------------------------------------------------------------------------
+-- Every topic shape survives the router
+------------------------------------------------------------------------
+-- A driver.lua is read top to bottom, so a local defined below its caller
+-- is a global that was never set: the call raises only when that branch is
+-- reached. frigate/available = online did exactly that in a shipped build,
+-- because checkStatus is defined after the router that calls it. Driving
+-- every topic shape through the router is what catches it.
+buildZoneMap(CONFIG, { "bbq", "driveway", "nozones" })
+local topics = {
+    { "frigate/available",                    "online" },
+    { "frigate/available",                    "offline" },
+    { "frigate/events",                       '{"type":"new","after":{"camera":"bbq","label":"person"}}' },
+    { "frigate/reviews",                      '{"type":"end","after":{"id":"r","camera":"bbq","severity":"alert","start_time":1,"data":{"objects":["person"]}}}' },
+    { "frigate/tracked_object_update",        '{"type":"description","id":"e","camera":"bbq","description":"text"}' },
+    { "frigate/bbq/person",                   "1" },
+    { "frigate/bbq/person",                   "0" },
+    { "frigate/bbq/car",                      "2" },
+    { "frigate/bbq/motion",                   "ON" },
+    { "frigate/bbq/motion",                   "OFF" },
+    { "frigate/bbq/detect/state",             "ON" },
+    { "frigate/bbq/recordings/state",         "OFF" },
+    { "frigate/bbq/audio/speech",             "1" },
+    { "frigate/bbq/audio/rms",                "0.4" },
+    { "frigate/valid_area/person",            "1" },
+    { "frigate/valid_area/person/active",     "1" },
+    { "frigate/unknown_thing/person",         "1" },
+    -- Shapes the driver should ignore without raising.
+    { "frigate/available",                    "" },
+    { "frigate/events",                       "" },
+    { "frigate/reviews",                      "not json" },
+    { "frigate/tracked_object_update",        "" },
+    { "frigate",                              "x" },
+    { "notfrigate/bbq/person",                "1" },
+    { "frigate/bbq",                          "1" },
+    { "frigate/bbq/person/extra/deep",        "1" },
+}
+local brokeTopics = {}
+for _, t in ipairs(topics) do
+    sent = {}
+    local okT, errT = pcall(onMQTTMessageForTest, t[1], t[2])
+    if not okT then
+        brokeTopics[#brokeTopics + 1] = t[1] .. " = '" .. tostring(t[2])
+                                        .. "' -> " .. tostring(errT)
+    end
+end
+check("every MQTT topic shape survives the router", #brokeTopics == 0,
+      table.concat(brokeTopics, " | "))
 
 realWrite(failures == 0 and "\nALL PASS\n" or ("\n" .. failures .. " FAILURE(S)\n"))
 os.exit(failures == 0 and 0 or 1)

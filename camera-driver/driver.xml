@@ -99,6 +99,24 @@
         <readonly>false</readonly>
       </property>
       <property>
+        <name>Stream Suffix</name>
+        <type>STRING</type>
+        <default></default>
+        <readonly>false</readonly>
+        <description>Play from a named go2rtc entry rather than the camera itself, e.g. _t4 for an entry that re-encodes to 1080p Main@4.0. A Control4 T4 panel refuses H.264 Level 5.1 outright and refuses full resolution even at Level 4.2, so it needs such an entry to decode at all. The entry is not a Frigate camera, so it does not appear in the camera list and has to be named here. Overrides Use Sub Stream when set; leave empty for normal operation.</description>
+      </property>
+      <property>
+        <name>Include Audio</name>
+        <type>LIST</type>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <default>Yes</default>
+        <readonly>false</readonly>
+        <description>No requests the video track alone (go2rtc "?video"), so no audio plays during live view on this camera. Also useful where a camera emits AAC: Control4 plays G.711 u-law but not AAC, which can leave a client silent or stalled. Does not affect a T4's intercom, which is a separate subsystem.</description>
+      </property>
+      <property>
         <name>Camera Status</name>
         <type>STRING</type>
         <default>Not Configured</default>
@@ -141,6 +159,119 @@
           <item>Log</item>
           <item>Print and Log</item>
         </items>
+      </property>
+      <property>
+        <name>Review Severity</name>
+        <type>LIST</type>
+        <default>Alerts only</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Alerts only</item>
+          <item>Alerts and detections</item>
+        </items>
+        <description>Which Frigate review severities become History entries. Alerts only keeps it to what Frigate considers worth looking at.</description>
+      </property>
+      <property>
+        <name>Review Summary Wait (seconds)</name>
+        <type>LIST</type>
+        <default>45</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Off</item>
+          <item>15</item>
+          <item>30</item>
+          <item>45</item>
+          <item>90</item>
+        </items>
+        <description>How long to wait after a review ends for its GenAI summary before falling back to the detected object list. A History entry is written once and stamped when it is written, so it appears up to this long after the incident ends. Set to Off if GenAI review summaries are not configured.</description>
+      </property>
+      <property>
+        <name>Attach Detection Images</name>
+        <type>LIST</type>
+        <default>Yes</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Fetch the Frigate snapshot for an incident and attach it to the History entry, so the entry shows a picture rather than text alone. Needs the Control4 History agent; without it, entries are still recorded, just without the image.</description>
+      </property>
+      <property>
+        <name>Record Review Incidents</name>
+        <type>LIST</type>
+        <default>Yes</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Write one History entry per Frigate review incident, with the GenAI summary as its text and the incident's snapshot attached.</description>
+      </property>
+      <property>
+        <name>Record GenAI Object Descriptions</name>
+        <type>LIST</type>
+        <default>No</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Write Frigate's GenAI object descriptions to History, with the described object's snapshot attached. Off by default: a review incident is built from several tracked objects, each described separately, so one delivery becomes several rows beside the review entry whose summary already covers it.</description>
+      </property>
+      <property>
+        <name>Record Object Detections</name>
+        <type>LIST</type>
+        <default>Yes</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Write object detections to History: person, car, dog, cat, package and any other label Frigate is configured to track. These fire on every count transition, so one incident becomes several rows beside the review entry that already describes it; turn this off if the review entries are enough. GenAI object descriptions have their own switch.</description>
+      </property>
+      <property>
+        <name>Record Motion Events</name>
+        <type>LIST</type>
+        <default>No</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Write Motion Detected and Motion Stopped to History. Frigate toggles this topic constantly, so leaving it on buries the object detections under motion rows. Off by default.</description>
+      </property>
+      <property>
+        <name>Record Zone Events</name>
+        <type>LIST</type>
+        <default>Yes</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Write zone entry, exit and loitering events to History. The zones involved are also named in the review entry.</description>
+      </property>
+      <property>
+        <name>Record Audio Events</name>
+        <type>LIST</type>
+        <default>Yes</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Write audio detections (speech, bark, scream, glass, fire alarm and the rest) to History.</description>
+      </property>
+      <property>
+        <name>Record Camera Status</name>
+        <type>LIST</type>
+        <default>Yes</default>
+        <readonly>false</readonly>
+        <items>
+          <item>Yes</item>
+          <item>No</item>
+        </items>
+        <description>Write camera online/offline and detection/recording state changes to History.</description>
       </property>
       <property>
         <name>Notification Image Freshness (seconds)</name>
