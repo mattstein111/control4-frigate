@@ -127,25 +127,27 @@
   registered — so Frigate's labels are mapped onto this set rather than passed through, and the
   descriptive text (including a GenAI summary) goes in the description.</p>
 
-  <p><b>The history is for incidents.</b> A Frigate review item is one per incident and carries a
-  picture, so each one becomes a single history entry. Frigate's motion topic fires on every
-  transition, so motion defaults off. Object-count and zone topics fire on every transition too, and
-  one walk up a drive produces several rows beside the review entry already describing it; they stay
-  on so nothing disappears on upgrade, and can be switched off once the review entries are enough.</p>
+  <p><b>The history is for incidents; the Timeline is for everything.</b> A Frigate review item is
+  one per incident and carries a picture, so each one becomes a single history entry. Frigate's
+  object-count, motion and zone topics all fire on every transition, so one walk up a drive produces
+  eight rows that bury the review entry already describing it. Those categories default off here and
+  go to the <a href="#timeline">Timeline</a> instead. Audio detections and camera status are discrete
+  and rare, so they stay on.</p>
 
   <table>
     <tr><th>Property</th><th>Default</th><th>Covers</th></tr>
     <tr><td><code>Record Review Incidents</code></td><td>Yes</td><td>One entry per Frigate review item, with its snapshot attached</td></tr>
     <tr><td><code>Record GenAI Object Descriptions</code></td><td><b>No</b></td><td>GenAI object descriptions, with the described object's snapshot</td></tr>
-    <tr><td><code>Record Object Detections</code></td><td>Yes</td><td>Person, car, dog, cat, package and any other configured object detected/left</td></tr>
+    <tr><td><code>Record Object Detections</code></td><td><b>No</b></td><td>Person, car, dog, cat, package and any other configured object detected/left</td></tr>
     <tr><td><code>Record Motion Events</code></td><td><b>No</b></td><td>Motion Detected, Motion Stopped</td></tr>
-    <tr><td><code>Record Zone Events</code></td><td>Yes</td><td>Zone entered, zone exited, loitering</td></tr>
+    <tr><td><code>Record Zone Events</code></td><td><b>No</b></td><td>Zone entered, zone exited, loitering</td></tr>
     <tr><td><code>Record Audio Events</code></td><td>Yes</td><td>Speech, bark, scream, yell, fire alarm, glass, shatter, car alarm and any other configured sound</td></tr>
     <tr><td><code>Record Camera Status</code></td><td>Yes</td><td>Camera online/offline, detection and recording enabled/disabled</td></tr>
   </table>
 
-  <p>Switching a category off never affects Composer programming — the event still fires, only the
-  history row is skipped.</p>
+  <p>Set any of them to <code>Yes</code> for the behaviour before the Timeline. Switching a category
+  off never affects Composer programming — the event still fires, only the history row is skipped —
+  and it does not affect the Timeline, which has its own switches.</p>
 
   <h3>Review incidents</h3>
   <p>A Frigate <b>review item</b> is one incident, however many object-count transitions it took.
@@ -168,9 +170,42 @@
   <code>Package</code>.</p>
 
   <p><code>Review Severity</code> chooses which review severities qualify. The default,
-  <code>Alerts only</code>, keeps it to what Frigate itself considers worth looking at.</p>
+  <code>Alerts only</code>, keeps it to what Frigate itself considers worth looking at. It applies
+  to the Timeline as well.</p>
 
   <p>This needs the NVR driver to be subscribed to <code>frigate/reviews</code>, which it is.</p>
+
+  <h3 id="timeline">Timeline</h3>
+  <p>The Control4 <b>Timeline agent</b> is a separate view from the history — Navigator renders it as
+  its own scrubbing timeline. With <code>Timeline Reporting</code> set to <code>Yes</code> (the
+  default) it is fed from the same Frigate <b>review items</b> as the history: one entry per
+  incident, rather than one per object-count transition. A single incident that produces eight
+  <code>Person Detected</code> history rows produces one Timeline entry.</p>
+
+  <p>The entry is titled with the GenAI review title where there is one, otherwise the same
+  object-list fallback the history uses. Unlike a history entry, it is stamped with the review's own
+  start time, so <code>Review Summary Wait (seconds)</code> does not move it.</p>
+
+  <p>The Timeline need not start empty: the NVR's <b>Send Recent Reviews to Timeline</b> action
+  replays recent review items from Frigate's API, each stamped with its own start time. A replay
+  fills the Timeline only — the history records an entry at the moment it is written, with no way to
+  backdate it, so replayed incidents would all carry the time of the replay.</p>
+
+  <p>This needs the Timeline agent (<code>agent-timeline.c4z</code>) to be in the project. Where it is
+  not, reporting is a silent no-op and <code>Timeline Status</code> says so. Because agents are not
+  always running when a driver loads, the driver looks again 15 seconds after startup and then at most
+  once a minute while the agent is absent. <code>Timeline Status</code> reports what is actually
+  happening: whether the agent was found, whether it accepted the last event, and whether this
+  driver's package name matches what the agent expects.</p>
+
+  <p>With <code>Timeline Object Detections</code> set to <code>Yes</code> (the default) individual
+  object detections are reported as well, alongside the review incidents — arrivals only, since a
+  "left" entry on a timeline says nothing. The Timeline tolerates that granularity where the history
+  does not, which is the whole point of the split: the same detection reaches the Timeline and stays
+  out of the history.</p>
+
+  <p>The history category switches do not apply to the Timeline; the two views are gated
+  independently.</p>
 
   <h3>Detection images</h3>
   <p>With <code>Attach Detection Images</code> set to <code>Yes</code> (the default), a history entry
@@ -187,6 +222,9 @@
   through <code>C4:RecordHistory</code> as before — a missing agent costs the picture, not the entry.
   Agents are not always running when a driver loads, so the History agent is looked for again 15
   seconds after startup.</p>
+
+  <p>The Timeline agent itself has no image field, so Timeline entries are text. The picture lives on
+  the matching history entry.</p>
 
   <h3>GenAI object descriptions</h3>
   <p>Where Frigate is configured with GenAI object descriptions, the generated text arrives well after

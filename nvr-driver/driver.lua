@@ -549,8 +549,9 @@ function handleEventJSON(payload)
 end
 
 --- Forward one review object to the camera it belongs to.
---- `obj` is a review segment: the `after` of an MQTT message.
-function forwardReview(obj, msgType)
+--- `obj` is a review segment: the `after` of an MQTT message, or a row from
+--- /api/review, which returns the same shape.
+function forwardReview(obj, msgType, isReplay)
     local camera = jsonString(obj, "camera")
     if not camera then
         log(LOG_DEBUG, "Review has no 'camera' — discarding")
@@ -563,6 +564,9 @@ function forwardReview(obj, msgType)
     sendToCamera(camera, "FRIGATE_REVIEW", {
         id          = jsonString(obj, "id") or "",
         review_type = msgType,
+        -- A replayed incident already happened; the child writes it to the
+        -- Timeline, which is timestamped, and not to the history, which is not.
+        replay      = isReplay and "true" or "false",
         severity    = jsonString(obj, "severity") or "",
         start_time  = jsonNumber(obj, "start_time") or 0,
         end_time    = jsonNumber(obj, "end_time") or 0,
@@ -616,6 +620,54 @@ function handleObjectDescription(payload)
         id          = jsonString(payload, "id") or "",
         description = description,
     })
+end
+
+--- Send recent review items to the camera children, for the Timeline.
+---
+--- The Timeline is a record of what has already happened, and SetPastEvent
+--- stamps each entry with the review's own start time, so there is nothing
+--- odd about filling it from history. Without this, a freshly installed
+--- driver shows an empty Timeline until new activity happens, while Frigate
+--- already holds weeks of it.
+---
+--- Not done automatically at startup: that would replay the same incidents
+--- on every driver reload. The children deduplicate by review id, so running
+--- it twice in a session is harmless.
+function replayReviews(limit)
+    limit = tonumber(limit) or 50
+    if limit < 1 then limit = 1 end
+    if limit > 200 then limit = 200 end
+
+    local base = apiBaseURL()
+    if not base then
+        log(LOG_WARNING, "Cannot replay reviews — set Frigate Host first")
+        return
+    end
+
+    local url = base .. "/api/review?limit=" .. limit
+    C4:urlGet(url, apiHeaders(), false, function(ticket, data, code, headers, err)
+        if code ~= 200 or not data or data == "" then
+            log(LOG_WARNING, "Replay failed: HTTP " .. tostring(code)
+                .. " " .. tostring(err))
+            return
+        end
+
+        -- Oldest first, so the Timeline is written in the order things
+        -- happened rather than newest-first as the API returns them.
+        local rows = {}
+        for obj in data:gmatch("%b{}") do rows[#rows + 1] = obj end
+
+        local sentCount = 0
+        for i = #rows, 1, -1 do
+            -- genai, not end: these are finished, so there is no summary
+            -- still to wait for. Whatever metadata they have is final.
+            if forwardReview(rows[i], "genai", true) then
+                sentCount = sentCount + 1
+            end
+        end
+        log(LOG_INFO, "Replayed " .. sentCount .. " of " .. #rows
+            .. " review item(s) to the Timeline")
+    end)
 end
 
 --- Map each configured zone to the camera that owns it.
@@ -1656,6 +1708,8 @@ function ExecuteCommand(sCommand, tParams)
         end
     elseif cmd == "ReconnectMQTT" then
         connectMQTT()
+    elseif cmd == "ReplayReviews" then
+        replayReviews((tParams or {}).LIMIT or (tParams or {}).limit)
     elseif cmd == "AdoptCameras" then
         adoptOrphanCameras()
     elseif cmd == "CheckUpdates" then

@@ -51,6 +51,18 @@ local PROP_REVIEW_SEVERITY = "Review Severity"
 local PROP_REVIEW_WAIT     = "Review Summary Wait (seconds)"
 local PROP_HIST_IMAGES     = "Attach Detection Images"
 
+local PROP_TIMELINE         = "Timeline Reporting"
+local PROP_TIMELINE_OBJECTS = "Timeline Object Detections"
+local PROP_TIMELINE_STATUS  = "Timeline Status"
+
+-- The Timeline agent is a separate destination from the history: Navigator
+-- renders it as its own scrubbing view. It is absent on systems whose dealer
+-- never added it, so reporting is a no-op there rather than an error.
+local TIMELINE_AGENT_FILE  = "agent-timeline.c4z"
+-- Must match this driver's own package name, or the agent cannot associate
+-- the events it is sent with the driver that sent them.
+local TIMELINE_SOURCE_FILE = "frigate-camera.c4z"
+
 -- Log levels
 local LOG_FATAL   = 0
 local LOG_ERROR   = 1
@@ -368,7 +380,11 @@ local HISTORY_CATEGORY_PROP = {
 
 -- Default for a property Composer has not written yet. A review item is one
 -- per incident and carries a picture, so it is on. Motion is off, because
--- frigate/<camera>/motion toggles constantly.
+-- frigate/<camera>/motion toggles constantly. The object-count and zone
+-- topics fire on every transition too, so one walk up a drive becomes eight
+-- rows that bury the review entry; those default off and reach the Timeline
+-- instead. Audio detections and camera status are discrete and rare, so they
+-- stay on.
 -- A GenAI description is one per tracked object, not one per count
 -- transition, so it has its own switch rather than the object-detection one.
 -- It is still off: a review is built from several tracked objects, so one
@@ -376,8 +392,8 @@ local HISTORY_CATEGORY_PROP = {
 -- car and person -- where Frigate shows one. The review's summary already
 -- describes the incident.
 local HISTORY_CATEGORY_DEFAULT = {
-    reviews = true, descriptions = false, objects = true, motion = false,
-    zones = true, audio = true, status = true,
+    reviews = true, descriptions = false, objects = false, motion = false,
+    zones = false, audio = true, status = true,
 }
 
 --- Whether this event type should be written to the history.
@@ -394,6 +410,157 @@ local function historyEnabled(eventType, category)
         return HISTORY_CATEGORY_DEFAULT[category]
     end
     return value == "Yes"
+end
+
+------------------------------------------------------------------------
+-- Timeline Agent
+------------------------------------------------------------------------
+
+local timelineId          = nil
+local timelineResolveAfter = 0
+local timelineFileOk      = nil
+
+local function setTimelineStatus(text)
+    pcall(C4.UpdateProperty, C4, PROP_TIMELINE_STATUS, tostring(text or ""))
+end
+
+--- Confirm the agent will see our events as coming from this driver.
+--- A mismatch is not fatal, but the events will not be attributed, so it is
+--- worth saying out loud rather than leaving as a silent oddity.
+local function verifyTimelineSourceFile()
+    local me = C4:GetDeviceID()
+    local found = false
+    pcall(function()
+        for id in pairs(C4:GetDevicesByC4iName(TIMELINE_SOURCE_FILE) or {}) do
+            if tonumber(id) == tonumber(me) then found = true end
+        end
+    end)
+    timelineFileOk = found
+    if not found then
+        log(LOG_WARNING, "Timeline: source fileName '" .. TIMELINE_SOURCE_FILE
+            .. "' does not match this driver's package — events may not be "
+            .. "associated with it")
+    end
+    return found
+end
+
+--- Locate the Timeline agent, retrying at most once a minute while absent.
+local function resolveTimeline(force)
+    if not force and not timelineId and os.time() < timelineResolveAfter then
+        return nil
+    end
+    local id
+    pcall(function() id = next(C4:GetDevicesByC4iName(TIMELINE_AGENT_FILE)) end)
+    timelineId = id
+    timelineResolveAfter = id and 0 or (os.time() + 60)
+    if id then
+        log(LOG_INFO, "Timeline: agent at device " .. tostring(id))
+        verifyTimelineSourceFile()
+    else
+        log(LOG_DEBUG, "Timeline: agent not present — skipping")
+    end
+    return id
+end
+
+local function tlEscape(v)
+    v = tostring(v or ""):gsub("\\", "\\\\"):gsub('"', '\\"')
+    return (v:gsub("[\r\n\t]", { ["\r"] = "\\r", ["\n"] = "\\n", ["\t"] = "\\t" }))
+end
+
+-- Unseeded, every camera runs from identical state and emits the same
+-- sequence of "unique" ids. The device id is what makes each stream distinct.
+local tlSeeded = false
+local function tlSeedRandom()
+    if tlSeeded then return end
+    tlSeeded = true
+    local entropy = os.time() * 1000
+    pcall(function() entropy = entropy + (tonumber(C4:GetDeviceID()) or 0) * 7919 end)
+    entropy = entropy + math.floor((os.clock() * 1000000) % 100000)
+    math.randomseed(entropy % 2147483647)
+    for _ = 1, 8 do math.random() end
+end
+
+local function tlUuid()
+    tlSeedRandom()
+    local t = {}
+    for i = 1, 8 do t[i] = ("%04x"):format(math.random(0, 0xffff)) end
+    return ("%s%s-%s-4%s-%s-%s%s%s"):format(t[1], t[2], t[3], t[4]:sub(2),
+        t[5], t[6], t[7], t[8])
+end
+
+--- Report one event to the Timeline agent.
+--- Gated by the same category switches as the history, so motion does not
+--- flood the Timeline either, plus its own master switch.
+local function reportTimeline(eventType, ts)
+    if (Properties[PROP_TIMELINE] or "Yes") ~= "Yes" then return end
+    if not timelineId then resolveTimeline() end
+    if not timelineId then return end
+
+    local disp = cameraName()
+    if not disp or disp == "" then
+        pcall(function() disp = C4:GetDeviceDisplayName(C4:GetDeviceID()) end)
+    end
+
+    local eventId = tlUuid()
+    local json = table.concat({
+        '{"source":{',
+            '"deviceId":', tostring(C4:GetDeviceID()), ',',
+            '"displayName":"', tlEscape(disp or "Camera"), '",',
+            '"fileName":"', tlEscape(TIMELINE_SOURCE_FILE), '"',
+        '},"event":{',
+            '"id":"', eventId, '",',
+            '"displayName":"', tlEscape(eventType), '",',
+            '"timestamp":', tostring(math.floor(ts or os.time())),
+        '}}',
+    })
+
+    local b64
+    if not pcall(function() b64 = C4:Base64Encode(json) end) or not b64 then
+        log(LOG_WARNING, "Timeline: Base64Encode failed")
+        return
+    end
+
+    local reply
+    pcall(function()
+        reply = C4:SendToDevice(timelineId, "SetPastEvent", { payload = b64 })
+    end)
+
+    if tostring(reply) == "<success>true</success>" then
+        log(LOG_DEBUG, "Timeline: reported " .. eventType)
+        setTimelineStatus("Reported " .. eventType .. " (agent "
+            .. tostring(timelineId) .. ")")
+    else
+        log(LOG_WARNING, "Timeline: agent rejected the event — " .. tostring(reply))
+        setTimelineStatus("Agent " .. tostring(timelineId)
+            .. " rejected the last event")
+    end
+end
+
+--- Report an object detection to the Timeline.
+--- The Timeline tolerates the per-object granularity that would clutter the
+--- history, so it is gated separately rather than following the history
+--- switches. Only arrivals: a "left" entry on a timeline says nothing.
+local function reportTimelineDetection(friendly)
+    if (Properties[PROP_TIMELINE_OBJECTS] or "Yes") ~= "Yes" then return end
+    reportTimeline(friendly .. " detected")
+end
+
+--- Describe the Timeline setup in Composer without waiting for a detection.
+local function refreshTimelineStatus()
+    if (Properties[PROP_TIMELINE] or "Yes") ~= "Yes" then
+        setTimelineStatus("Disabled")
+        return
+    end
+    if not timelineId then resolveTimeline() end
+    if not timelineId then
+        setTimelineStatus("Enabled — but no Timeline agent is installed")
+    elseif timelineFileOk == false then
+        setTimelineStatus("Enabled — agent " .. tostring(timelineId)
+            .. ", but this driver's fileName does not match")
+    else
+        setTimelineStatus("Enabled — agent " .. tostring(timelineId)
+            .. ", waiting for a detection")
+    end
 end
 
 ------------------------------------------------------------------------
@@ -596,7 +763,9 @@ local recordHistory
 -- per incident, so they make a poor history: a single "Person taking out
 -- trash" beats eight rows of "Person Detected". Frigate ends a segment
 -- before its GenAI summary exists, so an ended segment is held briefly to
--- see whether a title arrives before its history entry is written.
+-- see whether a title arrives before its history entry is written. The
+-- Timeline entry is stamped with the segment's own start time, so the wait
+-- does not move it.
 
 -- Reported ids are remembered only to suppress the duplicate that arrives
 -- when a held review's timer fires after its summary already did. A driver
@@ -633,7 +802,8 @@ end
 -- Test seam: the harness asserts the set stays bounded over a long run.
 function reviewSeenForTest() return reviewSeen end
 
---- What to call this incident when it has no summary of its own.
+--- What to call this incident: the Timeline entry's title, and the history
+--- entry's text when it has no summary of its own.
 --- The GenAI title when there is one. A summary is not always generated --
 --- the provider can fail or decline -- so the fallback is read as often as
 --- the title and gets the same tidying the rest of the driver applies.
@@ -696,10 +866,22 @@ local function emitReview(id, p)
     reviewPending[id] = nil
 
     local label = reviewLabel(p)
+    reportTimeline(label, tonumber(p.start_time))
 
-    -- One history entry per incident, carrying the picture. The review names
-    -- the tracked objects it was built from, so the first one's snapshot is
-    -- the image for the whole incident.
+    -- A replayed review already happened, sometimes days ago. The Timeline
+    -- takes a timestamp and places it correctly; RECORD_HISTORICAL_EVENT has
+    -- no timestamp we know of, so a history entry for it would be stamped
+    -- now. Twenty-seven incidents all dated this minute is worse than none,
+    -- so a replay fills the Timeline only.
+    if p.replay == "true" then
+        log(LOG_DEBUG, "Review " .. id .. " replayed to the Timeline only")
+        return
+    end
+
+    -- Live incidents are worth a history entry too, and unlike the Timeline
+    -- the history can carry the picture. The review names the tracked objects
+    -- it was built from, so the first one's snapshot is the image for the
+    -- whole incident.
     local description = p.summary
     if not description or description == "" then description = label end
     recordHistory(description,
@@ -979,6 +1161,10 @@ local function handleDetection(tParams)
             fireEvent("Object Left")
             recordHistory(info.left, "Info", objectHistoryType(objType), nil, "objects")
         end
+    end
+
+    if count > 0 and eventType == "new" then
+        reportTimelineDetection(friendly)
     end
 
     C4:UpdateProperty(PROP_LAST_EVENT, friendly .. (count > 0 and " detected" or " left") .. " — " .. ts)
@@ -1489,6 +1675,8 @@ function OnPropertyChanged(sProperty)
         updateProxy()
     elseif sProperty == PROP_STREAM_SUFFIX or sProperty == PROP_INCLUDE_AUDIO then
         updateProxy()
+    elseif sProperty == PROP_TIMELINE then
+        refreshTimelineStatus()
     end
 end
 
@@ -1508,10 +1696,14 @@ function OnDriverLateInit()
     -- Update proxy with current config (address, ports, stream URLs)
     updateProxy()
 
-    -- The History agent is not always up when a driver loads, so look again
-    -- shortly after. Without it, every entry silently loses its picture for
-    -- the rest of the session.
+    -- Agents are not always up when a driver loads, so look again shortly
+    -- after rather than reporting "not installed" for the rest of the session.
+    -- This applies to the History agent as much as the Timeline one: without
+    -- it, every entry silently loses its picture for the rest of the session.
+    refreshTimelineStatus()
     C4:SetTimer(15000, function()
+        resolveTimeline(true)
+        refreshTimelineStatus()
         resolveHistoryAgent(true)
     end)
 end
