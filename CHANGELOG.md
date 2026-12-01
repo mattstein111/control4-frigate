@@ -8,7 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [1.0.1-beta] - 2026-12-01
 
-> **Documentation only.** No change to how either driver behaves. Driver versions are **camera v47**, **NVR v52**, bumped so Director reloads the new help pages.
+> One auto-update fix and a documentation overhaul. Driver versions are **camera v48**, **NVR v53**.
+
+### Fixed
+
+- **A prerelease at the top of the release list hid the stable release beneath it from the `Release` channel (#34).** When the updater rejected a release (a prerelease on the `Release` channel, or a draft on either channel) it also skipped the next one in GitHub's list without examining it. With a beta published above a stable release, `Release`-channel installs saw no update, or were offered an older one. The same slip could make the `Beta` channel miss the release that followed a draft. Each release is now examined in turn. **This protects installs from v1.0.1 onward only:** drivers at v1.0.0 and earlier still contain the fault, so a prerelease published above the newest stable release still hides that stable release from them until they update.
 
 ### Documentation
 

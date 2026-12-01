@@ -1117,8 +1117,10 @@ local function selectRelease(body, channel)
     while true do
         local tagStart, tagEnd, tag = body:find('"tag_name"%s*:%s*"([^"]+)"', pos)
         if not tag then return nil end
-        local _, nextTagStart = body:find('"tag_name"%s*:', tagEnd)
-        nextTagStart = nextTagStart or (#body + 1)
+        -- string.find returns (start, end). Take the START of the next
+        -- release's tag_name: resuming from its end skipped that release
+        -- whenever this one was rejected (#34).
+        local nextTagStart = body:find('"tag_name"%s*:', tagEnd) or (#body + 1)
         local window = body:sub(tagEnd, nextTagStart)
         local draft = window:match('"draft"%s*:%s*(%w+)') == "true"
         local prerelease = window:match('"prerelease"%s*:%s*(%w+)') == "true"
@@ -1151,6 +1153,9 @@ local function selectRelease(body, channel)
         pos = nextTagStart
     end
 end
+
+--- Test accessor.
+function selectReleaseForTest(body, channel) return selectRelease(body, channel) end
 
 local function recentInstallAttempt()
     local val = C4:PersistGetValue(PERSIST_LAST_INSTALL)
