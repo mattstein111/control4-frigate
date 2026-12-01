@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Documentation
+
+- **The help pages shown in Composer Pro are rewritten for 1.0 (#42).** Both pages still described v0.7: the camera page listed the three audio events removed in 1.0 and omitted the package and car-alarm events, and the NVR page named actions and a property that no longer exist. They now match the shipped events, variables, properties and actions, and add network requirements, status values, push-notification setup and known limits. The corrected pages are inside the `.c4z` files, so they arrive with the next release.
+
 ## [1.0.0] - 2026-12-01
 
 The first stable release. Same code as v0.9.0-rc.2, renumbered. Driver versions are **camera v46**, **NVR v51**.

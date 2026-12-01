@@ -8,7 +8,7 @@
     h2 { color: #2980b9; border-bottom: 1px solid #eee; padding-bottom: 5px; }
     h3 { color: #2c3e50; }
     table { border-collapse: collapse; width: 100%; margin: 10px 0; }
-    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: left; vertical-align: top; }
     th { background-color: #2980b9; color: white; }
     code { background-color: #f4f4f4; padding: 2px 6px; border-radius: 3px; font-size: 0.9em; }
     .note { background-color: #fef9e7; border-left: 4px solid #f1c40f; padding: 10px; margin: 10px 0; }
@@ -18,141 +18,217 @@
 </head>
 <body>
   <h1>Frigate Camera Driver for Control4</h1>
-  <p>Displays a Frigate NVR camera in Control4 navigators with full detection event support.</p>
+  <p>Shows one Frigate NVR camera on Control4 touchscreens, on-screen navigators and the Control4
+  app, and exposes Frigate's detections as events, variables, history and push-notification
+  images.</p>
+
+  <p>The full guide, with diagrams, is at
+  <code>https://github.com/mattstein111/control4-frigate</code>.</p>
 
   <h2>Setup</h2>
-  <p>This driver can be added manually or auto-created by the <strong>Frigate NVR</strong> parent driver.</p>
 
   <h3>Automatic (recommended)</h3>
   <ol>
-    <li>Add the <strong>Frigate NVR</strong> driver first</li>
-    <li>Run <strong>Create / Relink Cameras</strong> &mdash; this driver is created automatically for each camera</li>
-    <li>Move the camera to the appropriate room</li>
-    <li>Optionally run <strong>Synchronize Cameras with Frigate</strong> from the NVR driver</li>
+    <li>Add the <strong>Frigate NVR</strong> driver and set its Frigate Host.</li>
+    <li>Run its <strong>Create / Relink Cameras</strong> action. One of these drivers is created
+        for each Frigate camera, named <code>Frigate &mdash; Front Door</code> and so on.</li>
+    <li>Move each camera to its room.</li>
+    <li>Run the NVR driver's <strong>Synchronize Cameras with Frigate</strong> action to rename
+        them to plain names (<code>Front Door</code>).</li>
   </ol>
 
-  <h3>Manual</h3>
+  <h3>Manual (video only)</h3>
   <ol>
-    <li>Add this driver in Composer Pro</li>
-    <li>Set <strong>Frigate Host</strong> to your Frigate server IP address</li>
-    <li>Set <strong>Camera Name</strong> to the exact Frigate camera name (e.g. <code>front_door</code>)</li>
-    <li>Set <strong>Use Sub Stream</strong> to <code>Yes</code> for H.264 720p (recommended) or <code>No</code> for main stream</li>
+    <li>Add this driver to the project.</li>
+    <li>Set <strong>Frigate Host</strong> to the Frigate server's IP address.</li>
+    <li>Set <strong>Camera Name</strong> to the camera's exact name in Frigate
+        (for example <code>front_door</code>).</li>
+    <li>Set <strong>Use Sub Stream</strong> to <code>No</code> if go2rtc has no
+        <code>&lt;camera&gt;_sub</code> stream for this camera.</li>
   </ol>
-
-  <h2>Stream Types</h2>
-  <table>
-    <tr><th>Type</th><th>Port</th><th>Used By</th><th>URL Pattern</th></tr>
-    <tr>
-      <td>MJPEG</td><td>5000</td><td>Touchscreens, On-Screen, PC</td>
-      <td><code>http://host:5000/api/camera</code></td>
-    </tr>
-    <tr>
-      <td>RTSP H.264</td><td>8554</td><td>Mobile Apps</td>
-      <td><code>rtsp://host:8554/camera_sub</code></td>
-    </tr>
-    <tr>
-      <td>Snapshot</td><td>5000</td><td>Thumbnails</td>
-      <td><code>http://host:5000/api/camera/latest.jpg</code></td>
-    </tr>
-  </table>
-
   <div class="note">
-    <strong>Sub-streams recommended:</strong> Control4 navigators cap at 720p and H.264 sub-streams
-    avoid transcoding. Main streams use H.265 which Control4 cannot decode.
+    A camera added by hand shows video, but receives no events until a Frigate NVR driver is in
+    the project. The NVR driver adopts it the next time it starts or its Create / Relink Cameras
+    action is run.
   </div>
 
-  <h2>Detection Events</h2>
-  <p>When paired with the <strong>Frigate NVR</strong> driver, this camera receives real-time detection
-  events via MQTT. Events appear in the Control4 app history and are available for Composer programming.</p>
-
-  <h3>Programmable Events</h3>
+  <h2>Properties</h2>
   <table>
-    <tr><th>Event</th><th>Trigger</th></tr>
-    <tr><td>Person Detected / Person Left</td><td>Person appears or all persons leave</td></tr>
-    <tr><td>Car Detected / Car Left</td><td>Car appears or all cars leave</td></tr>
-    <tr><td>Dog Detected</td><td>Dog appears</td></tr>
-    <tr><td>Cat Detected</td><td>Cat appears</td></tr>
-    <tr><td>Object Detected / Object Left</td><td>Any object (generic catch-all)</td></tr>
-    <tr><td>Motion Detected / Motion Not Detected</td><td>Motion detected or stops</td></tr>
-    <tr><td>Zone Entered / Zone Exited</td><td>Object enters or leaves a detection zone</td></tr>
-    <tr><td>Loitering Detected</td><td>Object loiters beyond configured threshold</td></tr>
-    <tr><td>Camera Online / Camera Offline</td><td>Camera reachability changes</td></tr>
-    <tr><td>Audio: Speech, Bark, Scream, Yell, Fire Alarm, Glass Breaking, Siren, Car Horn, Music</td><td>Audio detection events from Frigate</td></tr>
-    <tr><td>Audio Detected</td><td>Any audio event (generic catch-all)</td></tr>
-    <tr><td>Detection Enabled / Detection Disabled</td><td>Frigate detection toggled</td></tr>
-    <tr><td>Recording Enabled / Recording Disabled</td><td>Frigate recording toggled</td></tr>
+    <tr><th>Property</th><th>Default</th><th>Description</th></tr>
+    <tr><td>Frigate Host</td><td><em>set by NVR driver</em></td><td>IP address of the Frigate server.</td></tr>
+    <tr><td>Camera Name</td><td><em>set by NVR driver</em></td><td>The camera's name in Frigate. Not the name shown to the customer; rename the device in Composer for that.</td></tr>
+    <tr><td>Use Sub Stream</td><td>Yes</td><td><code>Yes</code>: phones play the go2rtc stream <code>&lt;camera&gt;_sub</code>. <code>No</code>: they play <code>&lt;camera&gt;</code>. The NVR driver sets this for you when it can see go2rtc.</td></tr>
+    <tr><td>Notification Image Freshness (seconds)</td><td>60</td><td>How recent a detection must be for its snapshot to be used as the push-notification image. <code>Off</code> always uses the live view. See Push notifications below.</td></tr>
+    <tr><td>Log Level<br>Log Mode</td><td>2 - Warning<br>Off</td><td>For troubleshooting. Set Log Mode to <code>Print</code> and Log Level to <code>4 - Debug</code>, then read the Lua tab. Set Log Mode back to <code>Off</code> afterwards.</td></tr>
   </table>
 
-  <h3>Composer Variables (Conditionals)</h3>
+  <h3>Read-only properties</h3>
   <table>
-    <tr><th>Variable</th><th>Type</th><th>Description</th></tr>
-    <tr><td><code>PERSON_DETECTED</code></td><td>Boolean</td><td>Any person currently detected</td></tr>
-    <tr><td><code>CAR_DETECTED</code></td><td>Boolean</td><td>Any car currently detected</td></tr>
-    <tr><td><code>DOG_DETECTED</code></td><td>Boolean</td><td>Any dog currently detected</td></tr>
-    <tr><td><code>CAT_DETECTED</code></td><td>Boolean</td><td>Any cat currently detected</td></tr>
-    <tr><td><code>MOTION_DETECTED</code></td><td>Boolean</td><td>Motion currently active</td></tr>
-    <tr><td><code>CAMERA_ONLINE</code></td><td>Boolean</td><td>Camera reachable</td></tr>
-    <tr><td><code>DETECTION_ENABLED</code></td><td>Boolean</td><td>Frigate detection on/off</td></tr>
-    <tr><td><code>RECORDING_ENABLED</code></td><td>Boolean</td><td>Frigate recording on/off</td></tr>
-    <tr><td><code>LOITERING_DETECTED</code></td><td>Boolean</td><td>Loitering active (resets on zone exit)</td></tr>
-    <tr><td><code>PERSON_COUNT</code></td><td>Number</td><td>Current person count</td></tr>
-    <tr><td><code>CAR_COUNT</code></td><td>Number</td><td>Current car count</td></tr>
-    <tr><td><code>PERSON_LAST_SEEN</code></td><td>String</td><td>Timestamp of last person detection</td></tr>
-    <tr><td><code>CAR_LAST_SEEN</code></td><td>String</td><td>Timestamp of last car detection</td></tr>
-    <tr><td><code>DOG_LAST_SEEN</code></td><td>String</td><td>Timestamp of last dog detection</td></tr>
-    <tr><td><code>CAT_LAST_SEEN</code></td><td>String</td><td>Timestamp of last cat detection</td></tr>
-    <tr><td><code>MOTION_LAST_SEEN</code></td><td>String</td><td>Timestamp of last motion</td></tr>
-    <tr><td><code>LOITERING_LAST_SEEN</code></td><td>String</td><td>Timestamp of last loitering event</td></tr>
-    <tr><td><code>AUDIO_LAST_HEARD</code></td><td>String</td><td>Timestamp of last audio event (any type)</td></tr>
-    <tr><td><code>SPEECH_LAST_HEARD</code></td><td>String</td><td>Timestamp of last speech detection</td></tr>
-    <tr><td><code>BARK_LAST_HEARD</code></td><td>String</td><td>Timestamp of last bark detection</td></tr>
-    <tr><td><code>SCREAM_LAST_HEARD</code></td><td>String</td><td>Timestamp of last scream detection</td></tr>
-    <tr><td><code>YELL_LAST_HEARD</code></td><td>String</td><td>Timestamp of last yell detection</td></tr>
-    <tr><td><code>FIRE_ALARM_LAST_HEARD</code></td><td>String</td><td>Timestamp of last fire alarm detection</td></tr>
-    <tr><td><code>GLASS_BREAKING_LAST_HEARD</code></td><td>String</td><td>Timestamp of last glass breaking detection</td></tr>
-    <tr><td><code>SIREN_LAST_HEARD</code></td><td>String</td><td>Timestamp of last siren detection</td></tr>
-    <tr><td><code>CAR_HORN_LAST_HEARD</code></td><td>String</td><td>Timestamp of last car horn detection</td></tr>
-    <tr><td><code>MUSIC_LAST_HEARD</code></td><td>String</td><td>Timestamp of last music detection</td></tr>
+    <tr><th>Property</th><th>Shows</th></tr>
+    <tr><td>Driver Version</td><td>The driver's internal build number.</td></tr>
+    <tr><td>Camera Status</td><td><code>Online &mdash; &lt;camera&gt;</code> when the controller can fetch a snapshot. <code>Offline &mdash; &lt;camera&gt; (reason)</code> when it cannot. <code>Offline</code> when Frigate has announced it is down. <code>Not Configured</code> when Frigate Host or Camera Name is blank.</td></tr>
+    <tr><td>Last Event</td><td>The most recent detection and when it happened.</td></tr>
+    <tr><td>Last Motion</td><td>When motion was last detected.</td></tr>
   </table>
 
-  <h3>History</h3>
-  <p>All detection events are recorded in the device history, visible in the Control4 app timeline and
-  on touchscreens. Loitering events are recorded with Warning severity; all others are Info.</p>
+  <h2>Video</h2>
+  <table>
+    <tr><th>Stream</th><th>Used by</th><th>Address</th></tr>
+    <tr>
+      <td>MJPEG</td><td>Touchscreens, on-screen navigators</td>
+      <td><code>http://&lt;host&gt;:5000/api/&lt;camera&gt;</code></td>
+    </tr>
+    <tr>
+      <td>RTSP H.264</td><td>Control4 app on phones and tablets</td>
+      <td><code>rtsp://&lt;host&gt;:8554/&lt;camera&gt;_sub</code><br>or <code>&hellip;/&lt;camera&gt;</code> with Use Sub Stream = No</td>
+    </tr>
+    <tr>
+      <td>Snapshot</td><td>Thumbnails, notifications</td>
+      <td><code>http://&lt;host&gt;:5000/api/&lt;camera&gt;/latest.jpg</code></td>
+    </tr>
+  </table>
+  <div class="note">
+    <strong>Navigators fetch video straight from Frigate.</strong> Each touchscreen and phone must
+    be able to reach the Frigate server on ports 5000 and 8554. The ports are fixed.
+  </div>
+  <div class="note">
+    <strong>Stream names matter.</strong> go2rtc must have a stream named exactly like the Frigate
+    camera, and for sub-streams one named <code>&lt;camera&gt;_sub</code>. Control4 does not
+    decode H.265, so the stream phones use must be H.264.
+  </div>
+
+  <h2>Programmable events</h2>
+  <p>These appear under this camera in Composer's Programming view. They need the Frigate NVR
+  driver and a connected MQTT broker.</p>
+  <table>
+    <tr><th>Event</th><th>Fires when</th></tr>
+    <tr><td>Person Detected / Person Left</td><td>The person count goes from zero to one or more / returns to zero</td></tr>
+    <tr><td>Car Detected / Car Left</td><td>The same, for cars</td></tr>
+    <tr><td>Package Detected / Package Left</td><td>The same, for packages</td></tr>
+    <tr><td>Dog Detected</td><td>A dog appears. When it leaves, Object Left fires.</td></tr>
+    <tr><td>Cat Detected</td><td>A cat appears. When it leaves, Object Left fires.</td></tr>
+    <tr><td>Object Detected / Object Left</td><td>Any tracked object appears / any object type's count returns to zero. Fires alongside the specific events above, and alone for labels with no event of their own (bicycle, truck and so on).</td></tr>
+    <tr><td>Motion Detected / Motion Stopped</td><td>Frigate reports motion on / off</td></tr>
+    <tr><td>Zone Entered / Zone Exited</td><td>An object count in <em>any</em> zone of this camera rises above zero or changes / returns to zero</td></tr>
+    <tr><td>Loitering Detected</td><td>Frigate flags an object as loitering in <em>any</em> zone of this camera</td></tr>
+    <tr><td>Audio: Speech, Bark, Scream, Yell, Fire Alarm, Glass Breaking, Car Alarm</td><td>Frigate's audio detection hears that sound</td></tr>
+    <tr><td>Audio Detected</td><td>Any audio detection, including sounds with no event of their own</td></tr>
+    <tr><td>Detection Enabled / Detection Disabled</td><td>Object detection is switched on or off in Frigate for this camera</td></tr>
+    <tr><td>Recording Enabled / Recording Disabled</td><td>Recording is switched on or off in Frigate for this camera</td></tr>
+    <tr><td>Camera Online / Camera Offline</td><td>The <em>Frigate server</em> comes up or shuts down. Fires on every camera at once.</td></tr>
+  </table>
+  <div class="important">
+    <strong>Two things to know before programming.</strong><br>
+    Zone and loitering events do not say which zone or which kind of object. If two zones on one
+    camera need different programming, they cannot be told apart.<br>
+    Camera Offline does not fire when a single camera loses its connection, only when Frigate
+    itself goes down.
+  </div>
+
+  <h2>Variables</h2>
+  <table>
+    <tr><th>Variable</th><th>Type</th><th>Value</th></tr>
+    <tr><td><code>PERSON_DETECTED</code>, <code>CAR_DETECTED</code>, <code>DOG_DETECTED</code>, <code>CAT_DETECTED</code>, <code>PACKAGE_DETECTED</code></td><td>Boolean</td><td>True while at least one is in view</td></tr>
+    <tr><td><code>PERSON_COUNT</code>, <code>CAR_COUNT</code></td><td>Number</td><td>How many are in view now</td></tr>
+    <tr><td><code>MOTION_DETECTED</code></td><td>Boolean</td><td>True while Frigate reports motion</td></tr>
+    <tr><td><code>LOITERING_DETECTED</code></td><td>Boolean</td><td>True from a loitering event until any zone on this camera empties</td></tr>
+    <tr><td><code>DETECTION_ENABLED</code>, <code>RECORDING_ENABLED</code></td><td>Boolean</td><td>Frigate's detect and record switches for this camera</td></tr>
+    <tr><td><code>CAMERA_ONLINE</code></td><td>Boolean</td><td>False while the Frigate server is down</td></tr>
+    <tr><td><code>PERSON_LAST_SEEN</code>, <code>CAR_LAST_SEEN</code>, <code>DOG_LAST_SEEN</code>, <code>CAT_LAST_SEEN</code>, <code>PACKAGE_LAST_SEEN</code>, <code>MOTION_LAST_SEEN</code>, <code>LOITERING_LAST_SEEN</code></td><td>String</td><td>Date and time last seen, <code>YYYY-MM-DD HH:MM:SS</code>, controller time</td></tr>
+    <tr><td><code>AUDIO_LAST_HEARD</code></td><td>String</td><td>Date and time of the last audio detection of any kind</td></tr>
+    <tr><td><code>SPEECH_LAST_HEARD</code>, <code>BARK_LAST_HEARD</code>, <code>SCREAM_LAST_HEARD</code>, <code>YELL_LAST_HEARD</code>, <code>FIRE_ALARM_LAST_HEARD</code>, <code>GLASS_BREAKING_LAST_HEARD</code>, <code>CAR_ALARM_LAST_HEARD</code></td><td>String</td><td>Date and time that sound was last heard</td></tr>
+  </table>
+
+  <h2>History</h2>
+  <p>Every event above is written to this camera's history and shown in the Control4 app, under
+  the same name as the event. Detections of labels with no event of their own are recorded under
+  their own name, for example <em>Bicycle Detected</em>. Loitering, Camera Offline, Detection
+  Disabled and Recording Disabled are recorded as warnings; everything else is informational.</p>
+  <div class="important">
+    The project needs both the <strong>History</strong> agent and the <strong>Navigation</strong>
+    agent. Without the History agent nothing is stored, and nothing warns you.
+  </div>
+
+  <h2>Push notifications</h2>
+  <ol>
+    <li>Add the <strong>Push Notification</strong> agent (the customer needs an active Control4
+        subscription that includes notifications).</li>
+    <li>Create a notification in the agent and choose this camera as its attachment.</li>
+    <li>In Programming, pick an event on this camera, for example Person Detected, and add the
+        agent's action to send that notification.</li>
+  </ol>
+  <p>The picture attached is Frigate's snapshot of the most recent detection on this camera, with
+  a box drawn around what was detected, provided that detection is no older than
+  <strong>Notification Image Freshness (seconds)</strong>. Otherwise it is the live view at the
+  moment the notification is sent. Set the property to <code>Off</code> to always use the live
+  view.</p>
+  <div class="note">
+    The image is fetched from the Frigate server's LAN address. For the event snapshot to exist,
+    snapshots must be enabled for the camera in Frigate.
+  </div>
 
   <h2>Requirements</h2>
   <ul>
-    <li>Control4 OS 3.3.0 or newer</li>
-    <li>Frigate NVR 0.14+ with go2rtc enabled</li>
-    <li>go2rtc RTSP restream on port 8554</li>
-    <li>Frigate REST API on port 5000</li>
-    <li>For detection events: Frigate NVR parent driver + MQTT broker</li>
+    <li>Control4 OS 3.3.0 or newer. Sound in the Control4 app needs OS 3.4.2 or newer and a
+        stream carrying G.711 &mu;-law audio at 8 kHz.</li>
+    <li>Frigate 0.14 or newer, reachable on port 5000 without a login.</li>
+    <li>go2rtc RTSP on port 8554 with a stream named after the camera.</li>
+    <li>For events, history and notifications: the Frigate NVR driver and an MQTT broker.</li>
   </ul>
 
   <h2>Troubleshooting</h2>
   <table>
-    <tr><th>Problem</th><th>Solution</th></tr>
+    <tr><th>Problem</th><th>What to check</th></tr>
     <tr>
-      <td>No video on touchscreen</td>
-      <td>Verify MJPEG URL in browser: <code>http://host:5000/api/camera</code></td>
+      <td>No video on a touchscreen</td>
+      <td>From a computer on the touchscreen's network, open
+      <code>http://&lt;host&gt;:5000/api/&lt;camera&gt;</code>. It should show moving video.</td>
     </tr>
     <tr>
-      <td>No video in mobile app</td>
-      <td>RTSP may 404 if go2rtc has no active source. Ensure Frigate pulls through go2rtc.</td>
+      <td>No video in the app, touchscreens fine</td>
+      <td>Open <code>rtsp://&lt;host&gt;:8554/&lt;camera&gt;_sub</code> in VLC. If it fails:
+      the go2rtc stream has a different name, the camera has no sub-stream (set Use Sub Stream
+      to <code>No</code>), or Frigate is not pulling the camera through go2rtc. If it plays in
+      VLC but not the app, the stream is probably H.265.</td>
     </tr>
     <tr>
-      <td>No snapshot</td>
-      <td>Verify: <code>http://host:5000/api/camera/latest.jpg</code></td>
+      <td>Camera Status: Offline</td>
+      <td>The controller could not fetch
+      <code>http://&lt;host&gt;:5000/api/&lt;camera&gt;/latest.jpg</code>. Check Camera Name
+      matches Frigate exactly.</td>
     </tr>
     <tr>
-      <td>No detection events</td>
-      <td>Ensure Frigate NVR driver is added, MQTT Status shows "Connected", and MQTT broker is running</td>
+      <td>No events</td>
+      <td>On the Frigate NVR driver: MQTT Status must be <code>Connected</code> and this
+      camera's name must be listed in Managed Cameras.</td>
     </tr>
     <tr>
-      <td>Events not in history</td>
-      <td>Check that the NVR driver's Managed Cameras property lists this camera's name</td>
+      <td>Events fire but nothing shows in the app's history</td>
+      <td>Add the History and Navigation agents. Then run the NVR driver's Create / Relink Cameras
+      action once.</td>
+    </tr>
+    <tr>
+      <td>Notification shows an empty scene</td>
+      <td>The last detection was older than the freshness window, or snapshots are disabled for
+      this camera in Frigate.</td>
+    </tr>
+    <tr>
+      <td>No sound in the app</td>
+      <td>The camera must send G.711 &mu;-law itself and go2rtc must pass it through unchanged.
+      Converting another codec to &mu;-law in go2rtc has not worked.</td>
     </tr>
   </table>
 
-  <p><em>Version 3 &mdash; Frigate Camera Driver for Control4</em></p>
+  <h2>Not supported</h2>
+  <ul>
+    <li>Pan, tilt and zoom.</li>
+    <li>Playing back recordings or clips.</li>
+    <li>Two-way audio.</li>
+    <li>H.265 video.</li>
+  </ul>
+
+  <p><em>Community driver, MIT licensed. Not affiliated with or supported by Control4, Snap One
+  or the Frigate project. Help and bug reports:
+  <code>https://github.com/mattstein111/control4-frigate/issues</code></em></p>
 </body>
 </html>
