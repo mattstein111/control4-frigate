@@ -545,5 +545,125 @@ check("UIRequest passes the requested size through",
       UIRequest("GET_SNAPSHOT_QUERY_STRING", { SIZE_X = 320, SIZE_Y = 180 }))
 
 
+
+------------------------------------------------------------------------
+-- History category switches
+------------------------------------------------------------------------
+local function historyTypes()
+    local t = {}
+    for _, h in ipairs(history) do t[h.etype] = true end
+    return t
+end
+
+-- A known label set, so the registration checks below compare like with like.
+pcall(ExecuteCommand, "SET_FRIGATE_CONFIG", {
+    host = "192.168.1.50", camera_name = "bbq", use_sub_stream = "Yes",
+    object_labels = "bicycle,person", audio_labels = "fire_alarm,speech",
+})
+
+-- Motion is the reason these switches exist: frigate/<camera>/motion toggles
+-- constantly, so every transition used to land in the history.
+events, history = {}, {}
+ExecuteCommand("FRIGATE_MOTION", { active = true })
+ExecuteCommand("FRIGATE_MOTION", { active = false })
+check("motion is not recorded by default", #history == 0, #history)
+
+local firedMotion = {}
+for _, e in ipairs(events) do firedMotion[e] = true end
+check("suppressing motion history still fires the Composer event",
+      firedMotion["Motion Detected"] == true)
+
+Properties["Record Motion Events"] = "Yes"
+history = {}
+ExecuteCommand("FRIGATE_MOTION", { active = true })
+check("motion is recorded once switched on",
+      historyTypes()["Motion Detected"] == true, #history)
+ExecuteCommand("FRIGATE_MOTION", { active = false })
+Properties["Record Motion Events"] = nil
+
+-- The other categories keep the previous always-record behaviour.
+history = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 1, event_type = "new" })
+check("object detections record by default",
+      historyTypes()["Person Detected"] == true, #history)
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 0, event_type = "end" })
+
+Properties["Record Object Detections"] = "No"
+history = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 1, event_type = "new" })
+check("object detections can be switched off", #history == 0, #history)
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 0, event_type = "end" })
+
+-- Object types are generated per label (#28, #29), so an unmapped one must
+-- follow the objects switch rather than escape it.
+history = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "bicycle", count = 1, event_type = "new" })
+check("an unmapped object follows the objects switch", #history == 0, #history)
+Properties["Record Object Detections"] = nil
+history = {}
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "bicycle", count = 0, event_type = "end" })
+check("and records when it is on", historyTypes()["Bicycle Left"] == true, #history)
+
+Properties["Record Zone Events"] = "No"
+history = {}
+ExecuteCommand("FRIGATE_ZONE", { zone = "driveway", object_type = "person", count = 1 })
+check("zone events can be switched off", #history == 0, #history)
+Properties["Record Zone Events"] = nil
+
+history = {}
+ExecuteCommand("FRIGATE_ZONE", { zone = "driveway", object_type = "person", count = 0 })
+check("zone events record by default",
+      historyTypes()["Zone Exited"] == true, #history)
+
+Properties["Record Audio Events"] = "No"
+history = {}
+ExecuteCommand("FRIGATE_AUDIO", { audio_type = "fire_alarm" })
+check("audio can be switched off", #history == 0, #history)
+Properties["Record Audio Events"] = nil
+history = {}
+ExecuteCommand("FRIGATE_AUDIO", { audio_type = "fire_alarm" })
+check("audio records by default", historyTypes()["Audio: Fire Alarm"] == true, #history)
+
+Properties["Record Camera Status"] = "No"
+history = {}
+ExecuteCommand("FRIGATE_HEALTH", { online = false })
+check("camera status can be switched off", #history == 0, #history)
+Properties["Record Camera Status"] = nil
+history = {}
+ExecuteCommand("FRIGATE_HEALTH", { online = true })
+check("camera status records by default", historyTypes()["Camera Online"] == true, #history)
+
+-- A switch gates what is written, never what Navigator can display: with
+-- every switch off, the registration is exactly what it was.
+registeredTypes = {}
+pcall(ExecuteCommand, "SET_FRIGATE_CONFIG", {
+    host = "192.168.1.50", camera_name = "bbq", use_sub_stream = "Yes",
+    object_labels = "bicycle,person", audio_labels = "fire_alarm,speech",
+})
+local before = {}
+for k in pairs(registeredTypes) do before[#before + 1] = k end
+table.sort(before)
+for _, sw in ipairs({ "Record Object Detections", "Record Motion Events",
+                      "Record Zone Events", "Record Audio Events", "Record Camera Status" }) do
+    Properties[sw] = "No"
+end
+registeredTypes = {}
+pcall(ExecuteCommand, "SET_FRIGATE_CONFIG", {
+    host = "192.168.1.50", camera_name = "bbq", use_sub_stream = "Yes",
+    object_labels = "bicycle,person", audio_labels = "fire_alarm,speech",
+})
+local after = {}
+for k in pairs(registeredTypes) do after[#after + 1] = k end
+table.sort(after)
+check("switches never change what is registered",
+      table.concat(before, "|") == table.concat(after, "|"),
+      #before .. " before, " .. #after .. " after")
+check("including the suppressed motion types",
+      registeredTypes["Motion Detected"] and registeredTypes["Motion Stopped"])
+for _, sw in ipairs({ "Record Object Detections", "Record Motion Events",
+                      "Record Zone Events", "Record Audio Events", "Record Camera Status" }) do
+    Properties[sw] = nil
+end
+
 realWrite(failures == 0 and "\nALL PASS\n" or ("\n" .. failures .. " FAILURE(S)\n"))
 os.exit(failures == 0 and 0 or 1)
