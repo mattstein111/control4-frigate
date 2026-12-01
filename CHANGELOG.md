@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-> **Not released.** These changes are on `main` but deliberately unpublished — there is no GitHub release or tag, so no installation will auto-update to them. See "Known gap" below.
+## [0.9.0-rc.2] - 2026-12-01
+
+> **Second release candidate.** Published as a GitHub prerelease, so it reaches the `Beta` auto-update channel only. Driver versions are **camera v45**, **NVR v50**.
 
 ### Fixed
 
@@ -14,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Three audio history entries were recorded but never displayed in the Control4 app.** `handleAudio()` built its history type by capitalising only the first character, recording `Audio: Fire alarm` while the History agent registration said `Audio: Fire Alarm`. Control4's Navigator renders history only when the recorded type matches a registration exactly, so `fire_alarm`, `glass_breaking` and `car_horn` entries were stored and invisible. Event names, history types and registrations now all derive from one canonical table and cannot disagree.
 
-- **Per-camera history registration was lost on any solo camera-driver restart (#30).** The camera driver now persists the label set the NVR sends it and restores it at init, so a hot-reload, a controller reboot or the auto-update self-install no longer narrows a camera's registration to the canonical fallback set. See "Known gap — resolved" below.
+- **A camera could lose some of its history entries after restarting on its own (#30).** The NVR sends each camera its detection labels only when it adopts the camera or when you run **Discover Cameras** or **Sync Camera Names**. A camera driver that restarted by itself (a hot-reload, a controller reboot, or an auto-update) came back without them and registered only the standard set. Labels outside that set, such as `bicycle`, `truck` or Frigate+ `amazon` / `ups` / `fedex`, were still recorded but no longer appeared in the Control4 app. Each camera now remembers the labels it was last sent and restores them when it starts.
 
 ### Added
 
@@ -26,13 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Removed
 
-- **BREAKING (unreleased): `Audio: Siren`, `Audio: Car Horn` and `Audio: Music` and their `SIREN_LAST_HEARD`, `CAR_HORN_LAST_HEARD` and `MUSIC_LAST_HEARD` variables.** `/api/labels` on a live system lists only labels Frigate has actually recorded events for, and none of these three appeared — they were invented rather than observed. If a Frigate configuration does emit one of them, the detection still reaches Control4 via the generic `Audio Detected` event with a correctly named history entry, but programming bound to the three removed events would stop firing. Event ids 22–24 are left vacant; no other event was renumbered.
-
-### Known gap — resolved
-
-Per-camera history registration was lost on any solo camera-driver restart (#30). The NVR sends each camera its label list only during adoption or a manual **Discover Cameras** / **Sync Camera Names** action; its own startup never resends to already-managed cameras. After a camera hot-reload — including the auto-update self-install flow — a previously working camera fell back to the canonical fallback set, so any **non-canonical** label it had been told about (`bicycle`, `truck`, or Frigate+ labels such as `amazon` / `ups` / `fedex`) became recorded-but-unregistered, and therefore invisible in the Control4 app.
-
-The camera driver now persists the label set with `C4:PersistSetValue` when `SET_FRIGATE_CONFIG` arrives and restores it in `OnDriverLateInit` before registering, so the exact per-camera set survives a restart with no new cross-driver protocol. A camera that has never been configured is unaffected: with nothing persisted it registers the full canonical set exactly as before.
+- **BREAKING: `Audio: Siren`, `Audio: Car Horn` and `Audio: Music` and their `SIREN_LAST_HEARD`, `CAR_HORN_LAST_HEARD` and `MUSIC_LAST_HEARD` variables.** `/api/labels` on a live system lists only labels Frigate has actually recorded events for, and none of these three appeared — they were invented rather than observed. If a Frigate configuration does emit one of them, the detection still reaches Control4 via the generic `Audio Detected` event with a correctly named history entry, but programming bound to the three removed events would stop firing. Event ids 22–24 are left vacant; no other event was renumbered.
 
 ## [0.9.0-rc.1] - 2026-08-14
 
