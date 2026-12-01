@@ -252,6 +252,17 @@ end
 local HISTORY_CATEGORY    = "Cameras"
 local HISTORY_SUBCATEGORY = "Frigate"
 
+--- Persisted copy of the label set the NVR last sent us (#30).
+--- The NVR sends SET_FRIGATE_CONFIG only on adoption or a manual Composer
+--- action, so a solo camera-driver restart -- a hot-reload, a controller
+--- reboot, or this project's own auto-update self-install -- would otherwise
+--- come back with no labels at all and fall back to the canonical set, losing
+--- every non-canonical label (bicycle, truck, Frigate+ amazon/ups/fedex) until
+--- someone intervened in Composer. Persisting here keeps the exact per-camera
+--- set across a restart without any new cross-driver protocol.
+local PERSIST_OBJECT_LABELS = "frigate_object_labels"
+local PERSIST_AUDIO_LABELS  = "frigate_audio_labels"
+
 --- Record an event in the history database.
 ---
 --- Signature per the DriverWorks API reference (Helper Interface, 1.6.0+):
@@ -657,6 +668,15 @@ function GetNotificationAttachmentURL(idBinding, tParams)
     return url
 end
 
+--- Split a comma-separated label list into an array. Returns an empty table
+--- for nil or "", which registerNotificationEvents() reads as "unknown" and
+--- answers with the full canonical set.
+local function splitLabels(s)
+    local out = {}
+    for v in tostring(s or ""):gmatch("[^,]+") do out[#out + 1] = v end
+    return out
+end
+
 --- Register the history event types this camera can emit.
 --- Called with no arguments at init (static set only); called again with the
 --- camera's own labels when the NVR sends them, so registration matches what
@@ -905,15 +925,14 @@ function ExecuteCommand(sCommand, tParams)
             end
             updateProxy()
 
-            local function splitLabels(s)
-                local out = {}
-                for v in tostring(s or ""):gmatch("[^,]+") do out[#out + 1] = v end
-                return out
-            end
             local objL = splitLabels(tParams.object_labels)
             local audL = splitLabels(tParams.audio_labels)
             log(LOG_DEBUG, "Labels for this camera — objects: " .. tostring(tParams.object_labels)
                 .. " | audio: " .. tostring(tParams.audio_labels))
+            -- Keep the set across a restart (#30). Stored as the CSV that came
+            -- over the wire, so what is restored is exactly what was sent.
+            C4:PersistSetValue(PERSIST_OBJECT_LABELS, tostring(tParams.object_labels or ""))
+            C4:PersistSetValue(PERSIST_AUDIO_LABELS,  tostring(tParams.audio_labels or ""))
             registerNotificationEvents(objL, audL)
         end
     elseif sCommand == "FRIGATE_DETECTION" then
@@ -977,8 +996,19 @@ function OnDriverLateInit()
     -- Initialize variables for Composer programming
     initVariables()
 
-    -- Register events for push notification support
-    registerNotificationEvents()
+    -- Register events for push notification support, using the label set the
+    -- NVR last sent us (#30). Nothing resends it on a solo camera restart, so
+    -- without this the registration would fall back to the canonical set and
+    -- drop this camera's non-canonical labels until a manual Composer action.
+    -- An absent value keeps the previous behaviour: no labels, so the full
+    -- canonical set is registered.
+    local objCsv = C4:PersistGetValue(PERSIST_OBJECT_LABELS)
+    local audCsv = C4:PersistGetValue(PERSIST_AUDIO_LABELS)
+    if (objCsv and objCsv ~= "") or (audCsv and audCsv ~= "") then
+        log(LOG_INFO, "Restored labels from persisted config — objects: "
+            .. tostring(objCsv) .. " | audio: " .. tostring(audCsv))
+    end
+    registerNotificationEvents(splitLabels(objCsv), splitLabels(audCsv))
 
     -- Update proxy with current config (address, ports, stream URLs)
     updateProxy()
