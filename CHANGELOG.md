@@ -6,9 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [1.0.1-beta] - 2026-12-01
+## [1.0.1] - 2026-12-01
 
-> One auto-update fix and a documentation overhaul. Driver versions are **camera v48**, **NVR v53**.
+One auto-update fix and a documentation overhaul. Nothing changes in how cameras, events or notifications behave. Driver versions are **camera v49**, **NVR v54**.
 
 ### Fixed
 
