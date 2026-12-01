@@ -27,7 +27,19 @@ function C4:GetDeviceID() return 1000 end
 function C4:ErrorLog(msg) end
 function C4:AddTimer() return 0 end
 function C4:KillTimer() end
-function C4:urlGet() return 0 end
+urlGetResponses = {}      -- url substring -> body
+urlGetCalls     = {}
+function C4:urlGet(url, headers, verifySsl, callback)
+    urlGetCalls[#urlGetCalls + 1] = url
+    for frag, body in pairs(urlGetResponses) do
+        if url:find(frag, 1, true) then
+            if callback then callback(1, body, 200, {}, nil) end
+            return 1
+        end
+    end
+    if callback then callback(1, "", 404, {}, "not found") end
+    return 1
+end
 function C4:GetDriverConfigInfo() return "" end
 function C4:AddDevice() return 0 end
 function C4:RenameDevice() end
@@ -205,6 +217,8 @@ check("subscribes to object counts", has(topics, "frigate/+/person") and has(top
 -- frigate/+/<object>. frigate/<camera>/<zone>/<object> does not exist.
 check("does not subscribe to the nonexistent zone topic",
       not has(topics, "frigate/+/+/person") and not has(topics, "frigate/+/+/package"))
+check("subscribes to review segments", has(topics, "frigate/reviews"))
+check("subscribes to GenAI object descriptions", has(topics, "frigate/tracked_object_update"))
 check("subscribes to audio labels", has(topics, "frigate/+/audio/bark") and has(topics, "frigate/+/audio/glass"))
 check("still subscribes to frigate/events", has(topics, "frigate/events"))
 check("still subscribes to motion", has(topics, "frigate/+/motion"))
@@ -339,6 +353,132 @@ check("unknown camera gets empty label lists",
       cfg2 and cfg2.params.object_labels)
 
 ------------------------------------------------------------------------
+-- frigate/reviews
+------------------------------------------------------------------------
+-- A review segment that has just ended, before any GenAI summary exists.
+sent = {}
+local okEnd = pcall(handleReviewJSON, [[
+{"type":"end",
+ "before":{"id":"1755012345.1-rev","camera":"bbq","severity":"alert",
+           "start_time":1755012345.5,"end_time":null,
+           "data":{"objects":["person"],"sub_labels":[],"zones":["driveway"],
+                   "detections":["1755012345.1-abc"]}},
+ "after":{"id":"1755012345.1-rev","camera":"bbq","severity":"alert",
+          "start_time":1755012345.5,"end_time":1755012399.0,
+          "data":{"objects":["person","car"],"sub_labels":["Joe"],
+                  "zones":["driveway","street"],
+                  "detections":["1755012345.1-abc"]}}}
+]])
+check("handleReviewJSON does not raise", okEnd, err)
+local rev = findSent("FRIGATE_REVIEW")
+check("sends FRIGATE_REVIEW", rev ~= nil)
+check("routed to the camera's device id", rev and rev.deviceId == 1586,
+      rev and rev.deviceId)
+check("forwards the review id",
+      rev and rev.params.id == "1755012345.1-rev", rev and rev.params.id)
+check("forwards the message type", rev and rev.params.review_type == "end")
+check("forwards the severity", rev and rev.params.severity == "alert")
+-- Fields must come from `after`, not the first match inside `before`.
+check("objects come from after, not before",
+      rev and rev.params.objects == "person, car", rev and rev.params.objects)
+check("sub labels come from after",
+      rev and rev.params.sub_labels == "Joe", rev and rev.params.sub_labels)
+check("zones come from after",
+      rev and rev.params.zones == "driveway, street", rev and rev.params.zones)
+check("start time is forwarded as a number",
+      rev and rev.params.start_time == 1755012345.5, rev and rev.params.start_time)
+check("no summary yet", rev and rev.params.title == "", rev and rev.params.title)
+
+-- The GenAI summary, published separately once it has been generated.
+sent = {}
+pcall(handleReviewJSON, [[
+{"type":"genai",
+ "before":{"id":"1755012345.1-rev","camera":"bbq","severity":"alert",
+           "start_time":1755012345.5,
+           "data":{"objects":["person"],"sub_labels":[],"zones":[]}},
+ "after":{"id":"1755012345.1-rev","camera":"bbq","severity":"alert",
+          "start_time":1755012345.5,
+          "data":{"objects":["person"],"sub_labels":[],"zones":[],
+                  "metadata":{"title":"Person taking out trash",
+                              "scene":"A person walks from the side gate...",
+                              "shortSummary":"Someone took the bins out.",
+                              "confidence":0.92,"other_concerns":[],
+                              "potential_threat_level":0}}}}
+]])
+local gen = findSent("FRIGATE_REVIEW")
+check("the genai message is forwarded", gen ~= nil)
+check("message type is genai", gen and gen.params.review_type == "genai")
+check("the title is extracted from data.metadata",
+      gen and gen.params.title == "Person taking out trash", gen and gen.params.title)
+check("the short summary is extracted",
+      gen and gen.params.summary == "Someone took the bins out.", gen and gen.params.summary)
+check("the threat level is extracted",
+      gen and gen.params.threat_level == 0, gen and gen.params.threat_level)
+
+-- A raised threat level must survive, not be read as the default.
+sent = {}
+pcall(handleReviewJSON, [[
+{"type":"genai","before":{},
+ "after":{"id":"r2","camera":"bbq","severity":"alert","start_time":1,
+          "data":{"objects":["person"],
+                  "metadata":{"title":"Someone trying door handles",
+                              "shortSummary":"A person tried several doors.",
+                              "potential_threat_level":2}}}}
+]])
+local threat = findSent("FRIGATE_REVIEW")
+check("a raised threat level is forwarded",
+      threat and threat.params.threat_level == 2, threat and threat.params.threat_level)
+
+-- Interim messages are noise: one incident should not produce several entries.
+sent = {}
+pcall(handleReviewJSON, [[
+{"type":"new","before":{},"after":{"id":"r3","camera":"bbq","severity":"alert",
+ "start_time":1,"data":{"objects":["person"]}}}
+]])
+check("a 'new' review is not forwarded", findSent("FRIGATE_REVIEW") == nil)
+sent = {}
+pcall(handleReviewJSON, [[
+{"type":"update","before":{},"after":{"id":"r3","camera":"bbq","severity":"alert",
+ "start_time":1,"data":{"objects":["person"]}}}
+]])
+check("an 'update' review is not forwarded", findSent("FRIGATE_REVIEW") == nil)
+
+sent = {}
+check("a review with no camera does not raise",
+      pcall(handleReviewJSON, [[{"type":"end","after":{"id":"r4","severity":"alert"}}]]))
+check("a review with no camera is dropped", findSent("FRIGATE_REVIEW") == nil)
+check("an empty review payload does not raise", pcall(handleReviewJSON, ""))
+
+------------------------------------------------------------------------
+-- frigate/tracked_object_update
+------------------------------------------------------------------------
+sent = {}
+local okDesc = pcall(handleObjectDescription,
+  [[{"type":"description","id":"1755012345.1-abc","camera":"bbq",
+     "description":"A delivery driver leaves a parcel by the door."}]])
+check("handleObjectDescription does not raise", okDesc)
+local desc = findSent("FRIGATE_OBJECT_DESCRIPTION")
+check("sends FRIGATE_OBJECT_DESCRIPTION", desc ~= nil)
+check("routed to the camera's device id", desc and desc.deviceId == 1586)
+check("forwards the description text",
+      desc and desc.params.description == "A delivery driver leaves a parcel by the door.",
+      desc and desc.params.description)
+check("forwards the tracked object id",
+      desc and desc.params.id == "1755012345.1-abc", desc and desc.params.id)
+
+-- tracked_object_update carries other types too; only descriptions matter here.
+sent = {}
+pcall(handleObjectDescription,
+  [[{"type":"end","id":"1755012345.1-abc","camera":"bbq"}]])
+check("a non-description update is ignored",
+      findSent("FRIGATE_OBJECT_DESCRIPTION") == nil)
+sent = {}
+pcall(handleObjectDescription,
+  [[{"type":"description","id":"x","camera":"bbq","description":""}]])
+check("an empty description is ignored",
+      findSent("FRIGATE_OBJECT_DESCRIPTION") == nil)
+
+------------------------------------------------------------------------
 -- Zone topics are not cameras
 ------------------------------------------------------------------------
 -- Frigate publishes zone counts on frigate/<zone>/<object>, the same shape
@@ -463,6 +603,8 @@ local topics = {
     { "frigate/available",                    "online" },
     { "frigate/available",                    "offline" },
     { "frigate/events",                       '{"type":"new","after":{"camera":"bbq","label":"person"}}' },
+    { "frigate/reviews",                      '{"type":"end","after":{"id":"r","camera":"bbq","severity":"alert","start_time":1,"data":{"objects":["person"]}}}' },
+    { "frigate/tracked_object_update",        '{"type":"description","id":"e","camera":"bbq","description":"text"}' },
     { "frigate/bbq/person",                   "1" },
     { "frigate/bbq/person",                   "0" },
     { "frigate/bbq/car",                      "2" },
@@ -478,6 +620,8 @@ local topics = {
     -- Shapes the driver should ignore without raising.
     { "frigate/available",                    "" },
     { "frigate/events",                       "" },
+    { "frigate/reviews",                      "not json" },
+    { "frigate/tracked_object_update",        "" },
     { "frigate",                              "x" },
     { "notfrigate/bbq/person",                "1" },
     { "frigate/bbq",                          "1" },
