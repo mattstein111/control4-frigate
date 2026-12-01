@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-01
+
+The first stable release. Same code as v0.9.0-rc.2, renumbered. Driver versions are **camera v46**, **NVR v51**.
+
+Every earlier version was a prerelease, so this is the first update installs on the `Release` auto-update channel will receive. If you are coming from v0.8.x, these are the changes to know about. Details are in the two release-candidate sections below.
+
+- **Detections Frigate is configured to produce now reach Control4 (#28, #29).** The driver used to subscribe to a fixed list of labels, so `package`, `glass`, `shatter` and `car_alarm` detections were silently dropped. The labels now come from each camera's Frigate config.
+- **New `Package Detected` / `Package Left` and `Audio: Car Alarm` events**, with matching variables.
+- **History entries survive a camera driver restart (#30).**
+- **Push notifications show the event that triggered them (#25).** The image is Frigate's snapshot of the detection rather than the live view when the notification opens. **Behaviour change:** to get the old images back, set the camera property **Notification Image Freshness (seconds)** to `Off`.
+- **BREAKING: `Audio: Siren`, `Audio: Car Horn` and `Audio: Music` are removed**, with their `*_LAST_HEARD` variables. Programming bound to them will stop firing. Those sounds, if Frigate emits them, still arrive through the generic `Audio Detected` event.
+
 ## [0.9.0-rc.2] - 2026-12-01
 
 > **Second release candidate.** Published as a GitHub prerelease, so it reaches the `Beta` auto-update channel only. Driver versions are **camera v45**, **NVR v50**.
