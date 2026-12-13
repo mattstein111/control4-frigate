@@ -158,6 +158,12 @@
       <td>Tests the Frigate API and shows the Frigate version. Also reconnects MQTT if it is down.</td>
     </tr>
     <tr>
+      <td><strong>Send Recent Reviews to Timeline</strong></td>
+      <td>Fills each camera's Timeline with Frigate's most recent incidents (LIMIT, 50 by default,
+      up to 200), each at the time it happened. Safe to run more than once: an incident already on
+      the Timeline is not added again. History is not touched.</td>
+    </tr>
+    <tr>
       <td><strong>Check for Updates Now</strong></td>
       <td>Checks GitHub for a newer release. With Auto Update <code>Off</code> it only reports what
       is available. With a channel selected it installs a newer release if there is one.</td>
