@@ -158,6 +158,12 @@
       <td>Tests the Frigate API and shows the Frigate version. Also reconnects MQTT if it is down.</td>
     </tr>
     <tr>
+      <td><strong>Send Recent Reviews to Timeline</strong></td>
+      <td>Fills each camera's Timeline with Frigate's most recent incidents (LIMIT, 50 by default,
+      up to 200), each at the time it happened. Safe to run more than once: an incident already on
+      the Timeline is not added again. History is not touched.</td>
+    </tr>
+    <tr>
       <td><strong>Check for Updates Now</strong></td>
       <td>Checks GitHub for a newer release. With Auto Update <code>Off</code> it only reports what
       is available. With a channel selected it installs a newer release if there is one.</td>
@@ -198,6 +204,7 @@
     <tr><td><code>frigate/+/&lt;label&gt;</code></td><td>Object count per camera, one topic per configured label</td></tr>
     <tr><td><code>frigate/+/+/&lt;label&gt;</code></td><td>Object count per zone</td></tr>
     <tr><td><code>frigate/+/audio/&lt;label&gt;</code></td><td>Audio detections, one topic per configured label</td></tr>
+    <tr><td><code>frigate/+/classification/+</code></td><td>State classification results, sent to the camera the model watches</td></tr>
   </table>
 
   <h2>Auto Update</h2>
