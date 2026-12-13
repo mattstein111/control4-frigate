@@ -63,6 +63,8 @@
     <tr><td>Frigate Host</td><td><em>set by NVR driver</em></td><td>IP address of the Frigate server.</td></tr>
     <tr><td>Camera Name</td><td><em>set by NVR driver</em></td><td>The camera's name in Frigate. Not the name shown to the customer; rename the device in Composer for that.</td></tr>
     <tr><td>Use Sub Stream</td><td>Yes</td><td><code>Yes</code>: phones play the go2rtc stream <code>&lt;camera&gt;_sub</code>. <code>No</code>: they play <code>&lt;camera&gt;</code>. The NVR driver sets this for you when it can see go2rtc.</td></tr>
+    <tr><td>Stream Suffix</td><td><em>blank</em></td><td>Play a different go2rtc stream, <code>&lt;camera&gt;&lt;suffix&gt;</code>, instead. Overrides Use Sub Stream when set. See Choosing the stream below.</td></tr>
+    <tr><td>Include Audio</td><td>Yes</td><td><code>No</code> plays video only. Use it when a camera's audio stalls or silences the Control4 app.</td></tr>
     <tr><td>Notification Image Freshness (seconds)</td><td>60</td><td>How recent a detection must be for its snapshot to be used as the push-notification image. <code>Off</code> always uses the live view. See Push notifications below.</td></tr>
     <tr><td>Log Level<br>Log Mode</td><td>2 - Warning<br>Off</td><td>For troubleshooting. Set Log Mode to <code>Print</code> and Log Level to <code>4 - Debug</code>, then read the Lua tab. Set Log Mode back to <code>Off</code> afterwards.</td></tr>
   </table>
@@ -101,6 +103,29 @@
     camera, and for sub-streams one named <code>&lt;camera&gt;_sub</code>. Control4 does not
     decode H.265, so the stream phones use must be H.264.
   </div>
+
+  <h3>Choosing the stream</h3>
+  <p><code>Use Sub Stream</code> plays Frigate's own <code>&lt;camera&gt;_sub</code>.
+  <code>Stream Suffix</code> names any other go2rtc entry instead and overrides the checkbox when
+  set — <code>_t4</code> would play <code>&lt;camera&gt;_t4</code>.</p>
+
+  <p>This is what a Control4 <b>T4 panel</b> needs. Measured against the panel: H.264 Level 5.1 is
+  refused outright whatever the resolution, and full resolution still fails at Level 4.2; 1920x1080
+  Main@4.0 plays. The panel and the phone app use different decoders and disagree, so a stream that
+  works on the phone proves nothing about the panel. The fix is a go2rtc entry per camera that
+  re-encodes to <code>#height=1080</code> through a Main@4.0 template, with <code>-threads 1</code>
+  so each frame is one slice and <code>-bsf:v dump_extra=freq=keyframe</code> so the parameter sets
+  are in-band rather than only in the SDP — without the latter, the phone app spins forever. Cap the
+  bitrate explicitly (<code>-b:v 4M -maxrate 4M -bufsize 8M</code>): libx264 otherwise runs at
+  constant quality, and moving water produced 27&nbsp;Mbps, which the panel renders in bursts that
+  look like stutter. Such an entry is not a Frigate camera, so it never appears in the camera list —
+  which is why it has to be named here.</p>
+
+  <p><code>Include Audio</code> set to <code>No</code> appends go2rtc's <code>?video</code>, so
+  the stream carries the video track alone and no audio plays during live view. Control4 plays
+  G.711 u-law — a go2rtc <code>#audio=pcmu</code> transcode renders in the iOS app — but not the
+  AAC many cameras emit, which can leave a client silent or stalled. This has nothing to do with a
+  T4's intercom, which is a separate Control4 subsystem.</p>
 
   <h2>Programmable events</h2>
   <p>These appear under this camera in Composer's Programming view. They need the Frigate NVR

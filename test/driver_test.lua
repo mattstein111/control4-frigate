@@ -201,7 +201,8 @@ check("missing event_id leaves the cache intact", le.id == "1755000000.0-nosnap"
 ------------------------------------------------------------------------
 -- Notification attachment URL selection (#25)
 ------------------------------------------------------------------------
-local EVENT_URL = "http://192.168.1.50:5000/api/events/1755012345.678901-abc123/snapshot.jpg?bbox=1&h=480"
+-- height, not h: Frigate has no `h` parameter and ignores it silently.
+local EVENT_URL = "http://192.168.1.50:5000/api/events/1755012345.678901-abc123/snapshot.jpg?bbox=1&height=480"
 local LIVE_URL  = "http://192.168.1.50:5000/api/bbq/latest.jpg"
 
 local function setEvent(id, hasSnapshot, ageSeconds)
@@ -439,6 +440,110 @@ check("restart with nothing persisted registers the canonical set",
       registeredTypes["Person Detected"] == true and registeredTypes["Package Detected"] == true)
 check("restart with nothing persisted registers the static types",
       registeredTypes["Motion Detected"] == true)
+
+------------------------------------------------------------------------
+-- Which go2rtc stream, and whether it carries audio
+------------------------------------------------------------------------
+-- A T4 panel refuses H.264 Level 5.1 outright and refuses full resolution
+-- even at 4.2, so it needs a go2rtc entry that re-encodes. That entry is not
+-- a Frigate camera and never appears in the camera list, so it is named here
+-- rather than derived from the camera's own name.
+local function rtspOf()
+    local xml = getStreamURLs({ KEY = "1" })
+    return xml:match('url="(rtsp://[^"]*)"') or ""
+end
+
+Properties["Stream Suffix"], Properties["Use Sub Stream"] = nil, "No"
+Properties["Include Audio"] = nil
+check("by default the camera's own stream is played",
+      rtspOf():match("/bbq$") ~= nil, rtspOf())
+
+Properties["Use Sub Stream"] = "Yes"
+check("Use Sub Stream picks Frigate's own sub-stream",
+      rtspOf():match("/bbq_sub$") ~= nil, rtspOf())
+
+Properties["Stream Suffix"] = "_t4"
+check("a named entry overrides the sub-stream checkbox",
+      rtspOf():match("/bbq_t4$") ~= nil, rtspOf())
+check("the H264 query string names the same entry",
+      getRTSPH264QueryString():find("bbq_t4", 1, true) ~= nil,
+      getRTSPH264QueryString())
+
+-- Include Audio = No (#22): no audio during live view. Also what a client
+-- that will not take the AAC these cameras emit needs -- the video track alone.
+Properties["Include Audio"] = "No"
+check("disabling audio asks go2rtc for the video track alone",
+      rtspOf():match("/bbq_t4%?video$") ~= nil, rtspOf())
+check("the H264 query string carries it too",
+      getRTSPH264QueryString():find("?video", 1, true) ~= nil,
+      getRTSPH264QueryString())
+
+Properties["Include Audio"] = "Yes"
+check("re-enabling audio drops the video-only selector",
+      rtspOf():find("?video", 1, true) == nil, rtspOf())
+
+-- The snapshot and MJPEG paths are the camera, never the re-encode entry:
+-- a go2rtc entry is not a Frigate camera and has no /api/<name>/latest.jpg.
+check("snapshots still come from the camera, not the stream entry",
+      getStreamURLs({ KEY = "1" }):find("api/bbq/latest.jpg", 1, true) ~= nil)
+check("an empty suffix is not appended",
+      (function()
+          Properties["Stream Suffix"] = ""
+          Properties["Use Sub Stream"] = "No"
+          return rtspOf():match("/bbq$") ~= nil
+      end)(), rtspOf())
+
+Properties["Stream Suffix"] = nil
+Properties["Use Sub Stream"] = "Yes"
+Properties["Include Audio"] = nil
+
+
+------------------------------------------------------------------------
+-- Image size is what Navigator asked for
+------------------------------------------------------------------------
+-- The camera list draws every camera at once. Serving a full-resolution
+-- frame to each thumbnail is the difference between a page that loads and
+-- one that spins, and Frigate resizes on `height` -- `h` is not one of its
+-- parameters and is ignored without complaint.
+local function snapQS(t) return getSnapshotQueryString(t) end
+
+check("a thumbnail request asks Frigate for that height",
+      snapQS({ SIZE_X = 320, SIZE_Y = 180 }):find("height=180", 1, true) ~= nil,
+      snapQS({ SIZE_X = 320, SIZE_Y = 180 }))
+check("it never uses the h parameter Frigate ignores",
+      snapQS({ SIZE_X = 320, SIZE_Y = 180 }):find("&h=", 1, true) == nil
+      and snapQS({ SIZE_X = 320, SIZE_Y = 180 }):find("?h=", 1, true) == nil,
+      snapQS({ SIZE_X = 320, SIZE_Y = 180 }))
+check("Frigate's debug overlays are suppressed",
+      snapQS({ SIZE_Y = 180 }):find("bbox=0", 1, true)
+      and snapQS({ SIZE_Y = 180 }):find("timestamp=0", 1, true))
+check("an absurdly small request is clamped up",
+      snapQS({ SIZE_Y = 10 }):find("height=120", 1, true) ~= nil,
+      snapQS({ SIZE_Y = 10 }))
+check("a request larger than the source is clamped down",
+      snapQS({ SIZE_Y = 4000 }):find("height=1080", 1, true) ~= nil,
+      snapQS({ SIZE_Y = 4000 }))
+check("no size asked for means no resize imposed",
+      snapQS({}):find("height=", 1, true) == nil, snapQS({}))
+check("the camera name is still in the path",
+      snapQS({ SIZE_Y = 180 }):find("api/bbq/latest.jpg", 1, true) ~= nil,
+      snapQS({ SIZE_Y = 180 }))
+
+-- MJPEG takes frames per second; Navigator gives the gap between frames.
+check("MJPEG converts the frame delay to fps",
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 200 }):find("fps=5", 1, true) ~= nil,
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 200 }))
+check("MJPEG asks for the height Navigator wants",
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 200 }):find("height=360", 1, true) ~= nil,
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 200 }))
+check("an unreasonable frame rate is clamped",
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 10 }):find("fps=10", 1, true) ~= nil,
+      getMJPEGQueryString({ SIZE_Y = 360, DELAY = 10 }))
+check("UIRequest passes the requested size through",
+      UIRequest("GET_SNAPSHOT_QUERY_STRING", { SIZE_X = 320, SIZE_Y = 180 })
+        :find("height=180", 1, true) ~= nil,
+      UIRequest("GET_SNAPSHOT_QUERY_STRING", { SIZE_X = 320, SIZE_Y = 180 }))
+
 
 realWrite(failures == 0 and "\nALL PASS\n" or ("\n" .. failures .. " FAILURE(S)\n"))
 os.exit(failures == 0 and 0 or 1)
