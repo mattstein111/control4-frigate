@@ -317,6 +317,118 @@
       </property>
     </properties>
     <documentation file="www/documentation.html"></documentation>
+    <!-- Answered by TestCondition() in driver.lua from the variable of the
+         same name. Classification models add theirs from GetConditionals(). -->
+    <conditionals>
+      <conditional>
+        <id>1</id>
+        <name>PERSON_DETECTED</name>
+        <type>BOOL</type>
+        <condition_statement>Person Detected</condition_statement>
+        <description>NAME Person Detected is STRING</description>
+        <true_text>Yes</true_text>
+        <false_text>No</false_text>
+      </conditional>
+      <conditional>
+        <id>2</id>
+        <name>CAR_DETECTED</name>
+        <type>BOOL</type>
+        <condition_statement>Car Detected</condition_statement>
+        <description>NAME Car Detected is STRING</description>
+        <true_text>Yes</true_text>
+        <false_text>No</false_text>
+      </conditional>
+      <conditional>
+        <id>3</id>
+        <name>DOG_DETECTED</name>
+        <type>BOOL</type>
+        <condition_statement>Dog Detected</condition_statement>
+        <description>NAME Dog Detected is STRING</description>
+        <true_text>Yes</true_text>
+        <false_text>No</false_text>
+      </conditional>
+      <conditional>
+        <id>4</id>
+        <name>CAT_DETECTED</name>
+        <type>BOOL</type>
+        <condition_statement>Cat Detected</condition_statement>
+        <description>NAME Cat Detected is STRING</description>
+        <true_text>Yes</true_text>
+        <false_text>No</false_text>
+      </conditional>
+      <conditional>
+        <id>5</id>
+        <name>MOTION_DETECTED</name>
+        <type>BOOL</type>
+        <condition_statement>Motion Detected</condition_statement>
+        <description>NAME Motion Detected is STRING</description>
+        <true_text>Yes</true_text>
+        <false_text>No</false_text>
+      </conditional>
+      <conditional>
+        <id>6</id>
+        <name>LOITERING_DETECTED</name>
+        <type>BOOL</type>
+        <condition_statement>Loitering Detected</condition_statement>
+        <description>NAME Loitering Detected is STRING</description>
+        <true_text>Yes</true_text>
+        <false_text>No</false_text>
+      </conditional>
+      <conditional>
+        <id>12</id>
+        <name>PACKAGE_DETECTED</name>
+        <type>BOOL</type>
+        <condition_statement>Package Detected</condition_statement>
+        <description>NAME Package Detected is STRING</description>
+        <true_text>Yes</true_text>
+        <false_text>No</false_text>
+      </conditional>
+      <conditional>
+        <id>7</id>
+        <name>CAMERA_ONLINE</name>
+        <type>BOOL</type>
+        <condition_statement>Camera</condition_statement>
+        <description>NAME Camera is STRING</description>
+        <true_text>Online</true_text>
+        <false_text>Offline</false_text>
+      </conditional>
+      <conditional>
+        <id>8</id>
+        <name>DETECTION_ENABLED</name>
+        <type>BOOL</type>
+        <condition_statement>Detection</condition_statement>
+        <description>NAME Detection is STRING</description>
+        <true_text>Enabled</true_text>
+        <false_text>Disabled</false_text>
+      </conditional>
+      <conditional>
+        <id>9</id>
+        <name>RECORDING_ENABLED</name>
+        <type>BOOL</type>
+        <condition_statement>Recording</condition_statement>
+        <description>NAME Recording is STRING</description>
+        <true_text>Enabled</true_text>
+        <false_text>Disabled</false_text>
+      </conditional>
+      <conditional>
+        <id>10</id>
+        <name>PERSON_COUNT</name>
+        <type>NUMBER</type>
+        <condition_statement>Person Count</condition_statement>
+        <description>NAME Person Count is LOGIC INTEGER</description>
+        <minimum>0</minimum>
+        <maximum>50</maximum>
+      </conditional>
+      <conditional>
+        <id>11</id>
+        <name>CAR_COUNT</name>
+        <type>NUMBER</type>
+        <condition_statement>Car Count</condition_statement>
+        <description>NAME Car Count is LOGIC INTEGER</description>
+        <minimum>0</minimum>
+        <maximum>50</maximum>
+      </conditional>
+    </conditionals>
     <script file="driver.lua"></script>
     <power_management_method>AlwaysOn</power_management_method>
     <power_command_delay>0</power_command_delay>

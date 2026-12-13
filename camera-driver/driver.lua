@@ -234,48 +234,58 @@ end
 -- Variables (Composer conditionals)
 ------------------------------------------------------------------------
 
+-- The value last given to each variable, so TestCondition can answer
+-- Composer's conditionals without reading the variables back.
+local varValues = {}
+
+--- Create one variable and remember its value.
+local function addVar(name, value, vtype)
+    varValues[name] = value
+    C4:AddVariable(name, value, vtype)
+end
+
 --- Create the driver variables with their initial values.
 --- The return value of C4:AddVariable is deliberately ignored — see the
 --- VAR table above. Variables are updated by name via setVar().
 local function initVariables()
     -- Boolean variables
-    C4:AddVariable(VAR.PERSON_DETECTED,    "false", "BOOL")
-    C4:AddVariable(VAR.CAR_DETECTED,       "false", "BOOL")
-    C4:AddVariable(VAR.DOG_DETECTED,       "false", "BOOL")
-    C4:AddVariable(VAR.CAT_DETECTED,       "false", "BOOL")
-    C4:AddVariable(VAR.MOTION_DETECTED,    "false", "BOOL")
-    C4:AddVariable(VAR.CAMERA_ONLINE,      "true",  "BOOL")
+    addVar(VAR.PERSON_DETECTED,    "false", "BOOL")
+    addVar(VAR.CAR_DETECTED,       "false", "BOOL")
+    addVar(VAR.DOG_DETECTED,       "false", "BOOL")
+    addVar(VAR.CAT_DETECTED,       "false", "BOOL")
+    addVar(VAR.MOTION_DETECTED,    "false", "BOOL")
+    addVar(VAR.CAMERA_ONLINE,      "true",  "BOOL")
 
     -- Numeric variables
-    C4:AddVariable(VAR.PERSON_COUNT, "0", "NUMBER")
-    C4:AddVariable(VAR.CAR_COUNT,    "0", "NUMBER")
+    addVar(VAR.PERSON_COUNT, "0", "NUMBER")
+    addVar(VAR.CAR_COUNT,    "0", "NUMBER")
 
     -- State variables
-    C4:AddVariable(VAR.DETECTION_ENABLED,  "true",  "BOOL")
-    C4:AddVariable(VAR.RECORDING_ENABLED,  "true",  "BOOL")
-    C4:AddVariable(VAR.LOITERING_DETECTED, "false", "BOOL")
+    addVar(VAR.DETECTION_ENABLED,  "true",  "BOOL")
+    addVar(VAR.RECORDING_ENABLED,  "true",  "BOOL")
+    addVar(VAR.LOITERING_DETECTED, "false", "BOOL")
 
     -- Last-seen timestamps (object/motion/loitering)
-    C4:AddVariable(VAR.PERSON_LAST_SEEN,    "", "STRING")
-    C4:AddVariable(VAR.CAR_LAST_SEEN,       "", "STRING")
-    C4:AddVariable(VAR.DOG_LAST_SEEN,       "", "STRING")
-    C4:AddVariable(VAR.CAT_LAST_SEEN,       "", "STRING")
-    C4:AddVariable(VAR.MOTION_LAST_SEEN,    "", "STRING")
-    C4:AddVariable(VAR.LOITERING_LAST_SEEN, "", "STRING")
+    addVar(VAR.PERSON_LAST_SEEN,    "", "STRING")
+    addVar(VAR.CAR_LAST_SEEN,       "", "STRING")
+    addVar(VAR.DOG_LAST_SEEN,       "", "STRING")
+    addVar(VAR.CAT_LAST_SEEN,       "", "STRING")
+    addVar(VAR.MOTION_LAST_SEEN,    "", "STRING")
+    addVar(VAR.LOITERING_LAST_SEEN, "", "STRING")
 
     -- Last-heard timestamps (audio)
-    C4:AddVariable(VAR.AUDIO_LAST_HEARD,          "", "STRING")
-    C4:AddVariable(VAR.SPEECH_LAST_HEARD,         "", "STRING")
-    C4:AddVariable(VAR.BARK_LAST_HEARD,           "", "STRING")
-    C4:AddVariable(VAR.SCREAM_LAST_HEARD,         "", "STRING")
-    C4:AddVariable(VAR.YELL_LAST_HEARD,           "", "STRING")
-    C4:AddVariable(VAR.FIRE_ALARM_LAST_HEARD,     "", "STRING")
-    C4:AddVariable(VAR.GLASS_BREAKING_LAST_HEARD, "", "STRING")
-    C4:AddVariable(VAR.CAR_ALARM_LAST_HEARD,      "", "STRING")
+    addVar(VAR.AUDIO_LAST_HEARD,          "", "STRING")
+    addVar(VAR.SPEECH_LAST_HEARD,         "", "STRING")
+    addVar(VAR.BARK_LAST_HEARD,           "", "STRING")
+    addVar(VAR.SCREAM_LAST_HEARD,         "", "STRING")
+    addVar(VAR.YELL_LAST_HEARD,           "", "STRING")
+    addVar(VAR.FIRE_ALARM_LAST_HEARD,     "", "STRING")
+    addVar(VAR.GLASS_BREAKING_LAST_HEARD, "", "STRING")
+    addVar(VAR.CAR_ALARM_LAST_HEARD,      "", "STRING")
 
     -- Package
-    C4:AddVariable(VAR.PACKAGE_DETECTED,  "false", "BOOL")
-    C4:AddVariable(VAR.PACKAGE_LAST_SEEN, "", "STRING")
+    addVar(VAR.PACKAGE_DETECTED,  "false", "BOOL")
+    addVar(VAR.PACKAGE_LAST_SEEN, "", "STRING")
 end
 
 --- Update a driver variable by name. Never let a bad variable name abort
@@ -286,6 +296,7 @@ local function setVar(varName, value)
         log(LOG_ERROR, "setVar called with invalid variable name: " .. tostring(varName))
         return
     end
+    varValues[varName] = tostring(value)
     local ok, err = pcall(function()
         C4:SetVariable(varName, tostring(value))
     end)
@@ -1598,6 +1609,72 @@ local function updateProxy()
     else
         setStatus("Not Configured")
     end
+end
+
+------------------------------------------------------------------------
+-- Composer conditionals
+------------------------------------------------------------------------
+
+-- The static conditionals in driver.xml, by name. Each is answered from the
+-- variable of the same name. A BOOL entry carries the true_text Composer
+-- shows, because Composer may pass the chosen text back as VALUE.
+local STATIC_CONDITIONALS = {
+    PERSON_DETECTED    = { type = "BOOL", trueText = "Yes" },
+    CAR_DETECTED       = { type = "BOOL", trueText = "Yes" },
+    DOG_DETECTED       = { type = "BOOL", trueText = "Yes" },
+    CAT_DETECTED       = { type = "BOOL", trueText = "Yes" },
+    MOTION_DETECTED    = { type = "BOOL", trueText = "Yes" },
+    LOITERING_DETECTED = { type = "BOOL", trueText = "Yes" },
+    PACKAGE_DETECTED   = { type = "BOOL", trueText = "Yes" },
+    CAMERA_ONLINE      = { type = "BOOL", trueText = "Online" },
+    DETECTION_ENABLED  = { type = "BOOL", trueText = "Enabled" },
+    RECORDING_ENABLED  = { type = "BOOL", trueText = "Enabled" },
+    PERSON_COUNT       = { type = "NUMBER" },
+    CAR_COUNT          = { type = "NUMBER" },
+}
+
+local TRUE_WORDS = { ["true"] = true, yes = true, on = true, ["1"] = true }
+
+--- Whether a BOOL conditional's VALUE asks for the true side. Control4's
+--- docs disagree on what VALUE holds for BOOL (nothing, the true_text, or
+--- "True"), so all of them are accepted; no VALUE means "is true".
+local function wantsTrue(value, trueText)
+    if value == nil or value == "" then return true end
+    local v = tostring(value):lower()
+    if trueText and v == trueText:lower() then return true end
+    return TRUE_WORDS[v] == true
+end
+
+local function compareNumbers(logic, a, b)
+    if logic == "NOT_EQUAL" then return a ~= b
+    elseif logic == "LESS_THAN" then return a < b
+    elseif logic == "LESS_THAN_OR_EQUAL" then return a <= b
+    elseif logic == "GREATER_THAN" then return a > b
+    elseif logic == "GREATER_THAN_OR_EQUAL" then return a >= b
+    end
+    return a == b
+end
+
+--- Answer one of this driver's conditionals for Composer programming.
+function TestCondition(name, tParams)
+    tParams = tParams or {}
+    log(LOG_DEBUG, "TestCondition " .. tostring(name) .. " VALUE=" .. tostring(tParams.VALUE)
+        .. " LOGIC=" .. tostring(tParams.LOGIC))
+
+    local cond = STATIC_CONDITIONALS[name]
+    if not cond then
+        log(LOG_WARNING, "TestCondition: unknown conditional " .. tostring(name))
+        return false
+    end
+
+    local current = varValues[name]
+    if cond.type == "NUMBER" then
+        return compareNumbers(tParams.LOGIC, tonumber(current) or 0, tonumber(tParams.VALUE) or 0)
+    end
+
+    local result = ((current == "true") == wantsTrue(tParams.VALUE, cond.trueText))
+    if tParams.LOGIC == "NOT_EQUAL" then result = not result end
+    return result
 end
 
 ------------------------------------------------------------------------

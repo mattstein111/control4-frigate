@@ -1240,6 +1240,53 @@ check("UIRequest passes the requested size through",
       UIRequest("GET_SNAPSHOT_QUERY_STRING", { SIZE_X = 320, SIZE_Y = 180 }))
 
 ------------------------------------------------------------------------
+-- Composer conditionals answer from the variables
+------------------------------------------------------------------------
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 2, event_type = "new" })
+check("Person Detected is Yes while a person is seen",
+      TestCondition("PERSON_DETECTED", { VALUE = "Yes" }) == true)
+check("Person Detected is No is false while a person is seen",
+      TestCondition("PERSON_DETECTED", { VALUE = "No" }) == false)
+check("a BOOL conditional with no VALUE asks whether it is true",
+      TestCondition("PERSON_DETECTED", {}) == true)
+check("a BOOL conditional accepts True as well as its true_text",
+      TestCondition("PERSON_DETECTED", { VALUE = "True" }) == true)
+check("Person Count compares numerically",
+      TestCondition("PERSON_COUNT", { VALUE = "1", LOGIC = "GREATER_THAN" }) == true
+      and TestCondition("PERSON_COUNT", { VALUE = "2", LOGIC = "EQUAL" }) == true
+      and TestCondition("PERSON_COUNT", { VALUE = "3", LOGIC = "GREATER_THAN_OR_EQUAL" }) == false)
+ExecuteCommand("FRIGATE_DETECTION", { object_type = "person", count = 0, event_type = "end" })
+check("Person Detected is No once the person leaves",
+      TestCondition("PERSON_DETECTED", { VALUE = "No" }) == true)
+ExecuteCommand("FRIGATE_HEALTH", { online = "false" })
+check("Camera is Offline after a health message says so",
+      TestCondition("CAMERA_ONLINE", { VALUE = "Offline" }) == true
+      and TestCondition("CAMERA_ONLINE", { VALUE = "Online" }) == false)
+ExecuteCommand("FRIGATE_HEALTH", { online = "true" })
+check("an unknown conditional is false, not an error",
+      TestCondition("NO_SUCH_THING", { VALUE = "Yes" }) == false)
+
+-- Every static conditional in driver.xml must be one TestCondition answers,
+-- or Composer offers a condition that is always false.
+do
+    local xmlPath = driverPath:gsub("driver%.lua$", "driver.xml")
+    local f = io.open(xmlPath, "r")
+    local xml = f and f:read("*a") or ""
+    if f then f:close() end
+    local block = xml:match("<conditionals>(.-)</conditionals>") or ""
+    local missing, n = {}, 0
+    for name in block:gmatch("<name>([^<]+)</name>") do
+        n = n + 1
+        if vars[name] == nil then missing[#missing + 1] = name .. " (no variable)" end
+        local ok = pcall(TestCondition, name, { VALUE = "Yes" })
+        if not ok then missing[#missing + 1] = name .. " (errors)" end
+    end
+    check("driver.xml declares conditionals", n > 0, n)
+    check("every declared conditional has a variable behind it", #missing == 0,
+          table.concat(missing, ", "))
+end
+
+------------------------------------------------------------------------
 -- Every entry point survives being called
 ------------------------------------------------------------------------
 -- A driver.lua is loaded top to bottom, so a helper used above its own

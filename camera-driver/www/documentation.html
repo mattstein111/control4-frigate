@@ -169,6 +169,22 @@
     <tr><td><code>SPEECH_LAST_HEARD</code>, <code>BARK_LAST_HEARD</code>, <code>SCREAM_LAST_HEARD</code>, <code>YELL_LAST_HEARD</code>, <code>FIRE_ALARM_LAST_HEARD</code>, <code>GLASS_BREAKING_LAST_HEARD</code>, <code>CAR_ALARM_LAST_HEARD</code></td><td>String</td><td>Date and time that sound was last heard</td></tr>
   </table>
 
+  <h2>Conditionals</h2>
+  <p>These appear on this camera's Conditionals tab in Composer's Programming view, so an
+  event or schedule can check the camera's current state before acting. They read the same
+  values as the variables above.</p>
+  <table>
+    <tr><th>Conditional</th><th>Choices</th><th>Meaning</th></tr>
+    <tr><td>Person, Car, Dog, Cat, Package Detected</td><td>Yes / No</td><td>Yes while at least one is in view</td></tr>
+    <tr><td>Motion Detected</td><td>Yes / No</td><td>Yes while Frigate reports motion</td></tr>
+    <tr><td>Loitering Detected</td><td>Yes / No</td><td>Yes from a loitering event until any zone on this camera empties</td></tr>
+    <tr><td>Camera Online</td><td>Online / Offline</td><td>Offline while the Frigate server is down</td></tr>
+    <tr><td>Detection Enabled, Recording Enabled</td><td>Enabled / Disabled</td><td>Frigate's detect and record switches for this camera</td></tr>
+    <tr><td>Person Count, Car Count</td><td>A number</td><td>How many are in view now. Compare with =, &ne;, &lt;, &gt;, &le; or &ge;.</td></tr>
+  </table>
+  <p>For example, a Doorbell Pressed event can unlock the door only if <strong>Person
+  Detected</strong> is <code>Yes</code> on the front door camera.</p>
+
   <h2>History</h2>
   <p>Events are written to this camera's history and shown in the Control4 app. Entries use
   Control4's own camera event types &mdash; <em>Person</em>, <em>Vehicle</em>, <em>Animal</em>,
