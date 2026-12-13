@@ -23,6 +23,7 @@ C4 = {}
 function C4:AddVariable(name, value, vtype)
     assert(type(name) == "string", "AddVariable name must be a string")
     vars[name] = value
+    addedVars[#addedVars + 1] = name
     return true                      -- firmware returns a boolean, NOT an id
 end
 function C4:SetVariable(id, value)
@@ -147,6 +148,11 @@ end
 function C4:KillTimer() end
 function C4:GetTime() return "12:00:00" end
 function C4:UpdateBoundDevice() end
+-- Persisted values survive a simulated restart; addedVars records the order
+-- variables are created in, which is what Composer's variable IDs follow.
+persisted, addedVars = {}, {}
+function C4:PersistSetValue(k, v) persisted[k] = v end
+function C4:PersistGetValue(k) return persisted[k] end
 
 Properties = {
     ["Camera Name"]  = "bbq",
@@ -1287,6 +1293,56 @@ do
 end
 
 ------------------------------------------------------------------------
+-- State classification
+------------------------------------------------------------------------
+events = {}
+local before = #addedVars
+ExecuteCommand("FRIGATE_CLASSIFICATION_MODEL", { model = "pool_shade_main",
+                                                 states = "Open,Closed,Invalid" })
+check("a model from config creates its variables",
+      vars.pool_shade_main == "" and vars.pool_shade_main_updated == "", vars.pool_shade_main)
+local conds = GetConditionals()
+local c = conds["101"]
+check("the model has a dropdown conditional with its classes",
+      c and c.type == "LIST" and c.list_items == "Closed,Invalid,Open"
+      and c.condition_statement == "Pool Shade Main", c and c.list_items)
+
+ExecuteCommand("FRIGATE_CLASSIFICATION", { model = "pool_shade_main", state = "Open" })
+check("a state sets the model variable", vars.pool_shade_main == "Open", vars.pool_shade_main)
+check("a state sets when it arrived", vars.pool_shade_main_updated ~= "")
+check("a state change fires Classification Changed",
+      #events == 1 and events[1] == "Classification Changed", table.concat(events, ","))
+check("the dropdown conditional matches the state",
+      TestCondition("CLASSIFICATION:pool_shade_main", { VALUE = "Open", LOGIC = "EQUAL" }) == true
+      and TestCondition("CLASSIFICATION:pool_shade_main", { VALUE = "Closed", LOGIC = "EQUAL" }) == false
+      and TestCondition("CLASSIFICATION:pool_shade_main", { VALUE = "Closed", LOGIC = "NOT_EQUAL" }) == true)
+
+events = {}
+ExecuteCommand("FRIGATE_CLASSIFICATION", { model = "pool_shade_main", state = "Open" })
+check("a repeated state fires nothing", #events == 0, #events)
+
+ExecuteCommand("FRIGATE_CLASSIFICATION", { model = "garage", state = "Ajar" })
+check("a state from an unseen model creates it",
+      vars.garage == "Ajar" and GetConditionals()["102"].list_items == "Ajar")
+ExecuteCommand("FRIGATE_CLASSIFICATION", { model = "PERSON_DETECTED", state = "x" })
+check("a model may not overwrite a driver variable", vars.PERSON_DETECTED ~= "x")
+
+-- Simulated Director restart: variables gone, persisted data kept.
+local orderBefore = {}
+for i = before + 1, #addedVars do orderBefore[#orderBefore + 1] = addedVars[i] end
+vars, addedVars, events = {}, {}, {}
+OnDriverLateInit()
+check("a restart restores the last state without firing",
+      vars.pool_shade_main == "Open" and #events == 0, vars.pool_shade_main)
+local tail = {}
+for i = #addedVars - #orderBefore + 1, #addedVars do tail[#tail + 1] = addedVars[i] end
+check("models are re-added last, in their original order",
+      table.concat(tail, ",") == table.concat(orderBefore, ","),
+      table.concat(tail, ",") .. " vs " .. table.concat(orderBefore, ","))
+check("the restored model answers its conditional",
+      TestCondition("CLASSIFICATION:pool_shade_main", { VALUE = "open", LOGIC = "EQUAL" }) == true)
+
+------------------------------------------------------------------------
 -- Every entry point survives being called
 ------------------------------------------------------------------------
 -- A driver.lua is loaded top to bottom, so a helper used above its own
@@ -1322,6 +1378,8 @@ local entryPoints = {
     { "FRIGATE_AUDIO",     {} },
     { "FRIGATE_HEALTH",    {} },
     { "FRIGATE_STATE",     {} },
+    { "FRIGATE_CLASSIFICATION", {} },
+    { "FRIGATE_CLASSIFICATION_MODEL", {} },
 }
 local broke = {}
 for _, e in ipairs(entryPoints) do

@@ -586,5 +586,10 @@
       <name>Audio: Car Alarm</name>
       <description>A car alarm was detected by Frigate audio detection.</description>
     </event>
+    <event>
+      <id>33</id>
+      <name>Classification Changed</name>
+      <description>A Frigate state classification model on this camera reported a new state. The model's variable holds the state.</description>
+    </event>
   </events>
 </devicedata>

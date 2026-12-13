@@ -460,6 +460,8 @@ function buildSubscriptionTopics(objectLabels, audioLabels)
         "frigate/tracked_object_update",
         "frigate/+/detect/state",
         "frigate/+/recordings/state",
+        -- State classification models: frigate/<camera>/classification/<model>
+        "frigate/+/classification/+",
     }
     for _, l in ipairs(objectLabels or {}) do
         -- Object counts. Zone counts arrive on frigate/<zone>/<object> too, so
@@ -670,6 +672,67 @@ function replayReviews(limit)
     end)
 end
 
+--- State classification models and the cameras each runs on, from
+--- classification.custom.<model>.state_config.cameras in Frigate's config.
+--- Returns { { model = name, cameras = { cam, ... } }, ... }.
+function classificationModelsFrom(configJson)
+    -- "classification" may appear elsewhere in the config, so use the
+    -- occurrence whose object holds "custom".
+    local custom
+    local from = 1
+    while true do
+        local _, e = configJson:find('"classification"%s*:%s*', from)
+        if not e then break end
+        local obj = configJson:match("^%b{}", e + 1)
+        custom = obj and jsonObjectFor(obj, "custom")
+        if custom then break end
+        from = e + 1
+    end
+    if not custom then return {} end
+
+    local models = {}
+    for _, model in ipairs(jsonKeysOf(custom)) do
+        local cams = jsonKeysOf(jsonObjectFor(jsonObjectFor(jsonObjectFor(custom, model) or "",
+                                                            "state_config") or "", "cameras"))
+        if #cams > 0 then
+            models[#models + 1] = { model = model, cameras = cams }
+        end
+    end
+    return models
+end
+
+--- Tell each camera driver about its state models and their classes. The
+--- classes are the model's dataset folders, from
+--- /api/classification/<model>/dataset.
+function sendClassificationModels(configJson)
+    local base = apiBaseURL()
+    if not base then return end
+    for _, m in ipairs(classificationModelsFrom(configJson)) do
+        C4:urlGet(base .. "/api/classification/" .. m.model .. "/dataset", apiHeaders(), false,
+            function(ticketId, strData, responseCode, tHeaders, strError)
+                local states = {}
+                if responseCode == 200 and strData then
+                    states = jsonKeysOf(jsonObjectFor(strData, "categories"))
+                else
+                    log(LOG_WARNING, "Could not read classes for model " .. m.model
+                        .. ": HTTP " .. tostring(responseCode))
+                end
+                for _, cam in ipairs(m.cameras) do
+                    -- Only cameras with a driver; this is not an MQTT topic,
+                    -- so a camera without one is not "unmatched".
+                    if deviceIdForCamera(cam) then
+                        sendToCamera(cam, "FRIGATE_CLASSIFICATION_MODEL", {
+                            model = m.model, states = table.concat(states, ","),
+                        })
+                    end
+                end
+                log(LOG_INFO, "Classification model " .. m.model .. ": "
+                    .. (#states > 0 and table.concat(states, ", ") or "no classes")
+                    .. " on " .. table.concat(m.cameras, ", "))
+            end)
+    end
+end
+
 --- Map each configured zone to the camera that owns it.
 --- Zones live at cameras.<camera>.zones.<zone> in Frigate's config.
 function buildZoneMap(configJson, cameraNames)
@@ -784,6 +847,17 @@ local function onMQTTMessage(obj, msgId, topic, payload, qos, retain)
         -- frigate/<zone>/<object>/active and anything else under a zone is
         -- not acted on, but it is a zone topic, so it must not fall through
         -- and be reported as an unmatched camera.
+        return
+    end
+
+    -- frigate/<camera>/classification/<model> = <state>. Checked before the
+    -- detect/recordings state topics, so a model named "state" is not lost.
+    if #segments == 4 and segments[3] == "classification" then
+        sendToCamera(camName, "FRIGATE_CLASSIFICATION", {
+            model = segments[4], state = tostring(payload or ""),
+        })
+        log(LOG_DEBUG, "Classification " .. segments[4] .. " = "
+            .. tostring(payload) .. " on " .. camName)
         return
     end
 
@@ -1033,6 +1107,10 @@ local function fetchCameras(callback)
         -- Zone names, so a frigate/<zone>/<object> message can be told from
         -- a camera's and routed to the camera the zone belongs to.
         buildZoneMap(strData, cameraNames)
+
+        -- State classification models, so each camera can offer a model's
+        -- classes in programming before the model first reports.
+        sendClassificationModels(strData)
 
         -- Update Frigate camera count
         C4:UpdateProperty(PROP_FRIGATE_COUNT, tostring(#cameraNames))

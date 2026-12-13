@@ -803,5 +803,50 @@ sent = {}
 check("an empty result does not raise", pcall(replayReviews, 10))
 check("an empty result forwards nothing", #sent == 0, #sent)
 
+------------------------------------------------------------------------
+-- State classification
+------------------------------------------------------------------------
+sent = {}
+onMQTTMessageForTest("frigate/bbq/classification/pool_shade_main", "Open")
+local cls = findSent("FRIGATE_CLASSIFICATION")
+check("a classification state is forwarded to its camera",
+      cls ~= nil and cls.deviceId == 1586 and cls.params.model == "pool_shade_main"
+      and cls.params.state == "Open", cls and (cls.params.model .. "=" .. cls.params.state))
+
+sent = {}
+onMQTTMessageForTest("frigate/bbq/classification/state", "Closed")
+cls = findSent("FRIGATE_CLASSIFICATION")
+check("a model named state is not taken for detect/state",
+      cls ~= nil and cls.params.model == "state" and findSent("FRIGATE_STATE") == nil)
+
+local classCfg = [[{"cameras":{"bbq":{"zones":{}},"pool":{"zones":{}}},
+  "classification":{"bird":{"enabled":false},"custom":{
+    "pool_shade_main":{"name":"pool_shade_main","threshold":0.8,
+      "state_config":{"cameras":{"bbq":{"crop":[0,0,1,1]},"pool":{"crop":[0,0,1,1]}},"interval":10}},
+    "visitor":{"name":"visitor","object_config":{"objects":["person"]}}}}}]]
+local models = classificationModelsFrom(classCfg)
+check("state models are read from classification.custom",
+      #models == 1 and models[1].model == "pool_shade_main" and #models[1].cameras == 2,
+      #models)
+
+urlGetResponses = { ["/api/classification/pool_shade_main/dataset"] =
+    [[{"categories":{"Open":["a.webp"],"Closed":["b.webp"],"Invalid":[]},"training_metadata":null}]] }
+sent, urlGetCalls = {}, {}
+sendClassificationModels(classCfg)
+local modelMsgs = {}
+for _, m in ipairs(sent) do
+    if m.command == "FRIGATE_CLASSIFICATION_MODEL" then modelMsgs[#modelMsgs + 1] = m end
+end
+check("each camera with a driver gets its model and classes",
+      #modelMsgs == 1 and modelMsgs[1].deviceId == 1586
+      and modelMsgs[1].params.states == "Open,Closed,Invalid",
+      #modelMsgs == 1 and modelMsgs[1].params.states or #modelMsgs)
+
+urlGetResponses = {}
+sent = {}
+check("an unreadable dataset does not raise", pcall(sendClassificationModels, classCfg))
+check("config without classification yields no models",
+      #classificationModelsFrom([[{"cameras":{}}]]) == 0)
+
 realWrite(failures == 0 and "\nALL PASS\n" or ("\n" .. failures .. " FAILURE(S)\n"))
 os.exit(failures == 0 and 0 or 1)

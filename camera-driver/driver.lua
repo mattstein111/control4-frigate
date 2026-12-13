@@ -1075,14 +1075,20 @@ local EVENT_IDS = {
     ["Package Detected"]     = 30,
     ["Package Left"]         = 31,
     ["Audio: Car Alarm"]     = 32,
+    ["Classification Changed"] = 33,
 }
 
 --- Fire a named event declared in driver.xml <events>.
 local function fireEvent(eventName)
     local eventId = EVENT_IDS[eventName]
     if eventId then
-        C4:FireEvent(eventName)
-        log(LOG_DEBUG, "Fired event: " .. eventName .. " (id=" .. eventId .. ")")
+        -- A failed FireEvent must not abort the handler that called it.
+        local ok, err = pcall(function() C4:FireEvent(eventName) end)
+        if ok then
+            log(LOG_DEBUG, "Fired event: " .. eventName .. " (id=" .. eventId .. ")")
+        else
+            log(LOG_ERROR, "FireEvent failed for " .. eventName .. ": " .. tostring(err))
+        end
     end
 end
 
@@ -1612,6 +1618,161 @@ local function updateProxy()
 end
 
 ------------------------------------------------------------------------
+-- State classification (Frigate custom state models)
+------------------------------------------------------------------------
+-- Frigate publishes frigate/<camera>/classification/<model> = <state> when a
+-- state model's verified state changes, and only then: the messages are not
+-- retained and not repeated. The NVR forwards them here as
+-- FRIGATE_CLASSIFICATION, and on each config fetch it sends
+-- FRIGATE_CLASSIFICATION_MODEL with the model's classes.
+--
+-- Each model gets a variable named after it holding the state, and one
+-- <model>_updated holding when that state arrived. Composer refers to a
+-- variable by an ID assigned in the order variables are added, so the
+-- models are kept in a persisted, append-only list and re-added in that
+-- order on every start, after the fixed variables. A model removed from
+-- Frigate keeps its variable for the same reason.
+
+local PERSIST_CLASSIFICATIONS = "classifications"
+
+-- { order = { model, ... }, models = { [model] = { state, updated, states } } }
+local classifications = { order = {}, models = {} }
+
+-- Conditional IDs for models start here, clear of driver.xml's.
+local CLASSIFICATION_CONDITIONAL_BASE = 100
+local CLASSIFICATION_PREFIX = "CLASSIFICATION:"
+
+local function saveClassifications()
+    C4:PersistSetValue(PERSIST_CLASSIFICATIONS, classifications)
+end
+
+local function classificationUpdatedVar(model)
+    return model .. "_updated"
+end
+
+--- A model name is used as a variable name, so it must not clash with the
+--- driver's own variables.
+local function usableModelName(model)
+    return type(model) == "string" and model ~= "" and VAR[model] == nil
+        and VAR[model:upper()] == nil
+end
+
+--- Add a state to a model's known classes, kept sorted. True if it was new.
+local function rememberState(entry, state)
+    state = tostring(state):gsub(",", "")
+    if state == "" then return false end
+    for _, s in ipairs(entry.states) do
+        if s == state then return false end
+    end
+    entry.states[#entry.states + 1] = state
+    table.sort(entry.states)
+    return true
+end
+
+--- The model's entry, creating it and its variables on first sight.
+local function ensureModel(model)
+    local entry = classifications.models[model]
+    if entry then return entry end
+    entry = { state = "", updated = "", states = {} }
+    classifications.models[model] = entry
+    classifications.order[#classifications.order + 1] = model
+    addVar(model, "", "STRING")
+    addVar(classificationUpdatedVar(model), "", "STRING")
+    log(LOG_INFO, "New classification model: " .. model)
+    return entry
+end
+
+--- Re-create the model variables from the persisted list, in their original
+--- order and with their last values. Nothing fires: these are old readings.
+local function restoreClassifications()
+    local saved = C4:PersistGetValue(PERSIST_CLASSIFICATIONS)
+    if type(saved) ~= "table" or type(saved.order) ~= "table"
+       or type(saved.models) ~= "table" then
+        return
+    end
+    classifications = { order = {}, models = {} }
+    for _, model in ipairs(saved.order) do
+        local old = saved.models[model]
+        if usableModelName(model) and type(old) == "table"
+           and not classifications.models[model] then
+            local entry = {
+                state   = tostring(old.state or ""),
+                updated = tostring(old.updated or ""),
+                states  = type(old.states) == "table" and old.states or {},
+            }
+            classifications.models[model] = entry
+            classifications.order[#classifications.order + 1] = model
+            addVar(model, entry.state, "STRING")
+            addVar(classificationUpdatedVar(model), entry.updated, "STRING")
+        end
+    end
+end
+
+--- Handle a state from frigate/<camera>/classification/<model>.
+--- tParams: { model="pool_shade_main", state="Open" }
+local function handleClassification(tParams)
+    local model = tParams.model
+    local state = tostring(tParams.state or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if not usableModelName(model) then
+        log(LOG_WARNING, "Ignoring classification model name: " .. tostring(model))
+        return
+    end
+    if state == "" then return end
+
+    local entry = ensureModel(model)
+    log(LOG_DEBUG, "Classification message " .. model .. " = '" .. state
+        .. "' (was '" .. tostring(entry.state) .. "')")
+    rememberState(entry, state)
+    if entry.state == state then
+        saveClassifications()
+        return
+    end
+
+    entry.state = state
+    entry.updated = timestamp()
+    setVar(model, state)
+    setVar(classificationUpdatedVar(model), entry.updated)
+    saveClassifications()
+    log(LOG_INFO, "Classification " .. model .. " = " .. state)
+    fireEvent("Classification Changed")
+end
+
+--- Learn a model and its classes from Frigate's config, before any state.
+--- tParams: { model="pool_shade_main", states="Closed,Invalid,Open" }
+local function handleClassificationModel(tParams)
+    local model = tParams.model
+    if not usableModelName(model) then return end
+    local entry = ensureModel(model)
+    for state in tostring(tParams.states or ""):gmatch("[^,]+") do
+        rememberState(entry, (state:gsub("^%s+", ""):gsub("%s+$", "")))
+    end
+    saveClassifications()
+end
+
+--- Dynamic conditionals: one dropdown per model, listing its classes.
+--- Composer calls this when it builds the driver's conditional list.
+function GetConditionals()
+    local t = {}
+    for i, model in ipairs(classifications.order) do
+        local entry = classifications.models[model]
+        if entry and #entry.states > 0 then
+            local statement = friendlyZone(model)
+            t[tostring(CLASSIFICATION_CONDITIONAL_BASE + i)] = {
+                name                = CLASSIFICATION_PREFIX .. model,
+                type                = "LIST",
+                condition_statement = statement,
+                description         = "NAME " .. statement .. " is LOGIC STRING",
+                list_items          = table.concat(entry.states, ","),
+            }
+        end
+    end
+    return t
+end
+
+--- Test accessor.
+function __classifications() return classifications end
+
+------------------------------------------------------------------------
 -- Composer conditionals
 ------------------------------------------------------------------------
 
@@ -1660,6 +1821,14 @@ function TestCondition(name, tParams)
     tParams = tParams or {}
     log(LOG_DEBUG, "TestCondition " .. tostring(name) .. " VALUE=" .. tostring(tParams.VALUE)
         .. " LOGIC=" .. tostring(tParams.LOGIC))
+
+    if type(name) == "string" and name:sub(1, #CLASSIFICATION_PREFIX) == CLASSIFICATION_PREFIX then
+        local entry = classifications.models[name:sub(#CLASSIFICATION_PREFIX + 1)]
+        local current = entry and entry.state or ""
+        local result = current:lower() == tostring(tParams.VALUE or ""):lower()
+        if tParams.LOGIC == "NOT_EQUAL" then result = not result end
+        return result
+    end
 
     local cond = STATIC_CONDITIONALS[name]
     if not cond then
@@ -1730,6 +1899,10 @@ function ExecuteCommand(sCommand, tParams)
         handleObjectDescription(tParams)
     elseif sCommand == "FRIGATE_STATE" then
         handleStateChange(tParams or {})
+    elseif sCommand == "FRIGATE_CLASSIFICATION" then
+        handleClassification(tParams or {})
+    elseif sCommand == "FRIGATE_CLASSIFICATION_MODEL" then
+        handleClassificationModel(tParams or {})
     elseif sCommand == "IDENTIFY_CAMERA" then
         -- NVR driver is asking us what camera we are (for orphan adoption)
         local parentId = tParams and tonumber(tParams.parent_device_id) or nil
@@ -1766,6 +1939,8 @@ function OnDriverLateInit()
 
     -- Initialize variables for Composer programming
     initVariables()
+    -- After the fixed variables, so each model keeps its variable ID.
+    restoreClassifications()
 
     -- Register events for push notification support
     registerNotificationEvents()

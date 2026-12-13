@@ -185,6 +185,33 @@
   <p>For example, a Doorbell Pressed event can unlock the door only if <strong>Person
   Detected</strong> is <code>Yes</code> on the front door camera.</p>
 
+  <h2 id="state-classification">State classification</h2>
+  <p>Frigate's <em>state classification</em> models (Frigate 0.17 and later) watch a fixed
+  part of a camera's view and name what they see there: a garage door <code>open</code> or
+  <code>closed</code>, a gate, a shade. Each model the camera has appears in Control4 as:</p>
+  <table>
+    <tr><th>In Composer</th><th>Name</th><th>What it is</th></tr>
+    <tr><td>Variable</td><td>The model's name, e.g. <code>garage_door</code></td><td>The current state, exactly as Frigate names it</td></tr>
+    <tr><td>Variable</td><td>The model's name + <code>_updated</code></td><td>Date and time that state arrived, <code>YYYY-MM-DD HH:MM:SS</code>, controller time</td></tr>
+    <tr><td>Conditional</td><td>The model's name, e.g. Garage Door</td><td>A list of the model's states, checked with <em>is</em> or <em>is not</em>. Case is ignored.</td></tr>
+    <tr><td>Event</td><td>Classification Changed</td><td>Any model on this camera changes state. Check its variable or conditional to see which.</td></tr>
+  </table>
+  <p>The NVR driver reads the models and their states from Frigate when it starts and on
+  <strong>Create / Relink Cameras</strong>. After adding a model or a state in Frigate, run
+  Create / Relink Cameras. A state Frigate reports that the driver has not seen before is
+  added to the list as it arrives.</p>
+  <p>The last state is kept across controller and driver restarts. Frigate only reports a
+  state when it changes, so a new model's variable stays empty until Frigate first reports
+  a state for it.</p>
+  <div class="important">
+    <strong>Example: shades with no feedback.</strong><br>
+    One-way shades (Somfy RTS and similar) do not report where they are. With a model on the
+    shade, a schedule can close it, wait 90 seconds, and send Close again only if the
+    conditional still says <code>Open</code>.
+  </div>
+  <p>A model named the same as one of this camera's built-in variables, such as
+  <code>motion_detected</code>, is ignored, so rename it in Frigate.</p>
+
   <h2>History</h2>
   <p>Events are written to this camera's history and shown in the Control4 app. Entries use
   Control4's own camera event types &mdash; <em>Person</em>, <em>Vehicle</em>, <em>Animal</em>,
