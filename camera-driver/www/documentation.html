@@ -63,6 +63,8 @@
     <tr><td>Frigate Host</td><td><em>set by NVR driver</em></td><td>IP address of the Frigate server.</td></tr>
     <tr><td>Camera Name</td><td><em>set by NVR driver</em></td><td>The camera's name in Frigate. Not the name shown to the customer; rename the device in Composer for that.</td></tr>
     <tr><td>Use Sub Stream</td><td>Yes</td><td><code>Yes</code>: phones play the go2rtc stream <code>&lt;camera&gt;_sub</code>. <code>No</code>: they play <code>&lt;camera&gt;</code>. The NVR driver sets this for you when it can see go2rtc.</td></tr>
+    <tr><td>Stream Suffix</td><td><em>blank</em></td><td>Play a different go2rtc stream, <code>&lt;camera&gt;&lt;suffix&gt;</code>, instead. Overrides Use Sub Stream when set. See Choosing the stream below.</td></tr>
+    <tr><td>Include Audio</td><td>Yes</td><td><code>No</code> plays video only. Use it when a camera's audio stalls or silences the Control4 app.</td></tr>
     <tr><td>Notification Image Freshness (seconds)</td><td>60</td><td>How recent a detection must be for its snapshot to be used as the push-notification image. <code>Off</code> always uses the live view. See Push notifications below.</td></tr>
     <tr><td>Log Level<br>Log Mode</td><td>2 - Warning<br>Off</td><td>For troubleshooting. Set Log Mode to <code>Print</code> and Log Level to <code>4 - Debug</code>, then read the Lua tab. Set Log Mode back to <code>Off</code> afterwards.</td></tr>
   </table>
@@ -101,6 +103,29 @@
     camera, and for sub-streams one named <code>&lt;camera&gt;_sub</code>. Control4 does not
     decode H.265, so the stream phones use must be H.264.
   </div>
+
+  <h3>Choosing the stream</h3>
+  <p><code>Use Sub Stream</code> plays Frigate's own <code>&lt;camera&gt;_sub</code>.
+  <code>Stream Suffix</code> names any other go2rtc entry instead and overrides the checkbox when
+  set — <code>_t4</code> would play <code>&lt;camera&gt;_t4</code>.</p>
+
+  <p>This is what a Control4 <b>T4 panel</b> needs. Measured against the panel: H.264 Level 5.1 is
+  refused outright whatever the resolution, and full resolution still fails at Level 4.2; 1920x1080
+  Main@4.0 plays. The panel and the phone app use different decoders and disagree, so a stream that
+  works on the phone proves nothing about the panel. The fix is a go2rtc entry per camera that
+  re-encodes to <code>#height=1080</code> through a Main@4.0 template, with <code>-threads 1</code>
+  so each frame is one slice and <code>-bsf:v dump_extra=freq=keyframe</code> so the parameter sets
+  are in-band rather than only in the SDP — without the latter, the phone app spins forever. Cap the
+  bitrate explicitly (<code>-b:v 4M -maxrate 4M -bufsize 8M</code>): libx264 otherwise runs at
+  constant quality, and moving water produced 27&nbsp;Mbps, which the panel renders in bursts that
+  look like stutter. Such an entry is not a Frigate camera, so it never appears in the camera list —
+  which is why it has to be named here.</p>
+
+  <p><code>Include Audio</code> set to <code>No</code> appends go2rtc's <code>?video</code>, so
+  the stream carries the video track alone and no audio plays during live view. Control4 plays
+  G.711 u-law — a go2rtc <code>#audio=pcmu</code> transcode renders in the iOS app — but not the
+  AAC many cameras emit, which can leave a client silent or stalled. This has nothing to do with a
+  T4's intercom, which is a separate Control4 subsystem.</p>
 
   <h2>Programmable events</h2>
   <p>These appear under this camera in Composer's Programming view. They need the Frigate NVR
@@ -144,14 +169,83 @@
     <tr><td><code>SPEECH_LAST_HEARD</code>, <code>BARK_LAST_HEARD</code>, <code>SCREAM_LAST_HEARD</code>, <code>YELL_LAST_HEARD</code>, <code>FIRE_ALARM_LAST_HEARD</code>, <code>GLASS_BREAKING_LAST_HEARD</code>, <code>CAR_ALARM_LAST_HEARD</code></td><td>String</td><td>Date and time that sound was last heard</td></tr>
   </table>
 
+  <h2>Conditionals</h2>
+  <p>These appear on this camera's Conditionals tab in Composer's Programming view, so an
+  event or schedule can check the camera's current state before acting. They read the same
+  values as the variables above.</p>
+  <table>
+    <tr><th>Conditional</th><th>Choices</th><th>Meaning</th></tr>
+    <tr><td>Person, Car, Dog, Cat, Package Detected</td><td>Yes / No</td><td>Yes while at least one is in view</td></tr>
+    <tr><td>Motion Detected</td><td>Yes / No</td><td>Yes while Frigate reports motion</td></tr>
+    <tr><td>Loitering Detected</td><td>Yes / No</td><td>Yes from a loitering event until any zone on this camera empties</td></tr>
+    <tr><td>Camera Online</td><td>Online / Offline</td><td>Offline while the Frigate server is down</td></tr>
+    <tr><td>Detection Enabled, Recording Enabled</td><td>Enabled / Disabled</td><td>Frigate's detect and record switches for this camera</td></tr>
+    <tr><td>Person Count, Car Count</td><td>A number</td><td>How many are in view now. Compare with =, &ne;, &lt;, &gt;, &le; or &ge;.</td></tr>
+  </table>
+  <p>For example, a Doorbell Pressed event can unlock the door only if <strong>Person
+  Detected</strong> is <code>Yes</code> on the front door camera.</p>
+
   <h2>History</h2>
-  <p>Every event above is written to this camera's history and shown in the Control4 app, under
-  the same name as the event. Detections of labels with no event of their own are recorded under
-  their own name, for example <em>Bicycle Detected</em>. Loitering, Camera Offline, Detection
-  Disabled and Recording Disabled are recorded as warnings; everything else is informational.</p>
+  <p>Events are written to this camera's history and shown in the Control4 app. Entries use
+  Control4's own camera event types &mdash; <em>Person</em>, <em>Vehicle</em>, <em>Animal</em>,
+  <em>Package</em>, <em>Face</em>, <em>License Plate</em>, <em>Motion</em> and the audio types
+  &mdash; because the app only shows a picture for those. Frigate's labels are mapped onto them, and
+  the details (the object, the zone, a GenAI summary) go in the entry's description. Loitering,
+  Camera Offline, Detection Disabled and Recording Disabled are recorded as warnings; everything
+  else is informational.</p>
   <div class="important">
     The project needs both the <strong>History</strong> agent and the <strong>Navigation</strong>
     agent. Without the History agent nothing is stored, and nothing warns you.
+  </div>
+
+  <h3>One entry per incident</h3>
+  <p>Each Frigate <strong>review item</strong> &mdash; one incident, however many objects came and
+  went &mdash; becomes a single history entry with its snapshot attached. The entry is headed by the
+  most telling object in it: a person, then a package, a vehicle, an animal. Frigate lists a delivery
+  as <code>amazon, car, person</code>, and this files it under <em>Person</em>.</p>
+  <p>Where Frigate writes <a href="https://docs.frigate.video/configuration/genai/review_summaries">GenAI
+  review summaries</a>, the entry's text is the summary (<em>Person taking out trash</em>). Frigate
+  publishes the summary after the incident ends, so the entry waits for it; if none arrives, the
+  object list is used instead, with any recognised face named (<em>Joe (person)</em>).</p>
+
+  <h3>History settings</h3>
+  <table>
+    <tr><th>Property</th><th>Default</th><th>Description</th></tr>
+    <tr><td>Record Review Incidents</td><td>Yes</td><td>One entry per Frigate review item, with its snapshot.</td></tr>
+    <tr><td>Review Severity</td><td>Alerts only</td><td>Which Frigate review severities get an entry.</td></tr>
+    <tr><td>Review Summary Wait (seconds)</td><td>45</td><td>How long to wait for a GenAI summary after an incident ends. Set to <code>Off</code> if Frigate has no GenAI review summaries.</td></tr>
+    <tr><td>Attach Detection Images</td><td>Yes</td><td>Attach the snapshot to incident entries.</td></tr>
+    <tr><td>Record GenAI Object Descriptions</td><td>No</td><td>An extra entry for each GenAI object description. Off because one delivery would otherwise appear as several rows.</td></tr>
+    <tr><td>Record Object Detections</td><td>No</td><td>An entry each time an object appears or leaves. Off because the incident entry already covers it; these go to the Timeline instead.</td></tr>
+    <tr><td>Record Motion Events</td><td>No</td><td>Motion Detected and Motion Stopped. Off because Frigate reports every change.</td></tr>
+    <tr><td>Record Zone Events</td><td>No</td><td>Zone entered and exited, and loitering. Off for the same reason.</td></tr>
+    <tr><td>Record Audio Events</td><td>Yes</td><td>Each audio detection.</td></tr>
+    <tr><td>Record Camera Status</td><td>Yes</td><td>Camera online and offline, detection and recording switched on and off.</td></tr>
+  </table>
+  <p>Switching a category off only skips its history entry. Its events still fire for programming,
+  and the Timeline has its own settings. Set a category to <code>Yes</code> to get its entries back.</p>
+  <div class="note">
+    Pictures need the History agent. Where it is missing, entries are still written, as text. The
+    driver keeps the last 20 pictures per camera on the controller and reuses the files.
+  </div>
+
+  <h2 id="timeline">Timeline</h2>
+  <p>The Control4 app's Timeline is a separate view from history: a scrubbable strip of what happened
+  when. Each Frigate review item becomes one Timeline entry, titled with its GenAI summary or object
+  list and placed at the time the incident started. <strong>Review Severity</strong> applies here
+  too. Timeline entries are text; the picture is on the matching history entry.</p>
+  <table>
+    <tr><th>Property</th><th>Default</th><th>Description</th></tr>
+    <tr><td>Timeline Reporting</td><td>Yes</td><td>Send review incidents to the Timeline.</td></tr>
+    <tr><td>Timeline Object Detections</td><td>Yes</td><td>Also add an entry each time an object arrives. Departures are not reported.</td></tr>
+    <tr><td>Timeline Status</td><td><em>read-only</em></td><td>Whether the Timeline agent was found and accepted the last entry, or what is wrong.</td></tr>
+  </table>
+  <p>A new install's Timeline can be filled from recent incidents with the NVR driver's
+  <strong>Send Recent Reviews to Timeline</strong> action. Replayed incidents go to the Timeline
+  only, since history entries cannot be back-dated.</p>
+  <div class="note">
+    This needs the <strong>Timeline</strong> agent in the project. Without it nothing is sent, and
+    Timeline Status says so.
   </div>
 
   <h2>Push notifications</h2>
